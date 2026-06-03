@@ -58,6 +58,7 @@ namespace Claudio.Agent
 
                 int maxIter = Math.Max(1, _cfg.maxToolIterations);
                 int nudges = 0;
+                string lastSig = null; int repeat = 0; int stuckNudges = 0;
                 for (int iter = 0; iter < maxIter; iter++)
                 {
                     if (ct.IsCancellationRequested) { obs.OnAborted(); return; }
@@ -107,6 +108,12 @@ namespace Claudio.Agent
                         return;
                     }
 
+                    // Stuck-loop detection: identical tool call(s) repeated with no progress.
+                    var sigSb = new StringBuilder();
+                    foreach (var c in calls) sigSb.Append(c.FunctionName).Append(':').Append(c.FunctionArgs?.ToJson() ?? "").Append('|');
+                    string sig = sigSb.ToString();
+                    if (sig == lastSig) repeat++; else { lastSig = sig; repeat = 0; }
+
                     // Run every requested tool; collect responses (+images) into one user turn.
                     var toolTurn = ChatContent.User();
                     bool finishRequested = false;
@@ -133,6 +140,22 @@ namespace Claudio.Agent
 
                         obs.OnToolResult(call.FunctionName, result);
                         if (result.IsFinish) { finishRequested = true; finishSummary = result.FinishSummary; }
+                    }
+
+                    if (repeat >= 2)
+                    {
+                        repeat = 0; stuckNudges++;
+                        ClaudioLog.Log("agent", $"stuck: repeated identical call(s); nudge #{stuckNudges}");
+                        toolTurn.Add(ChatPart.MakeText(
+                            "You've repeated the exact same action several times with no progress. Do NOT repeat it again — re-orient " +
+                            "(take_screenshot or list_ui_elements) and try a different approach, or call finish and explain the obstacle."));
+                        if (stuckNudges > 2)
+                        {
+                            _memory.Add(toolTurn);
+                            ClaudioLog.Log("agent", "aborting: stuck repeating");
+                            obs.OnError("I kept repeating the same step without progress, so I stopped. Could you rephrase or add detail?");
+                            return;
+                        }
                     }
 
                     _memory.Add(toolTurn);
@@ -207,9 +230,11 @@ Guidelines:
 - A plain `take_screenshot` only shows the CURRENTLY VISIBLE desktop, which is often empty (apps live on other Spaces/monitors). To SEE a specific app, the reliable path is: `list_windows` → `focus_window(pid)`. focus_window RETURNS an image of that app's window captured directly, even across Spaces — so you don't need a display screenshot at all to read an app.
 - You can also `take_screenshot(window_id=…)` to re-capture a specific window without re-focusing.
 - Coordinates from a window image map to that window, so you can click within it after a focus_window/window screenshot.
+- PREFER Accessibility over pixel-clicking: call `list_ui_elements` with the app's pid to get labeled buttons/fields/links with ids, then `press_element` / `set_element_text` to act on them. This is far more reliable than guessing coordinates. Fall back to screenshot + `click` only when the target isn't in the element list. (Element ids change each time you call list_ui_elements, so act on fresh ids.)
 - All click/drag/move coordinates are PIXELS within the most recent screenshot you received, origin at the top-left. Re-screenshot after the screen changes so your coordinates stay accurate.
 - To open or launch an application, use `open_app` with its name (e.g. open_app ""Slack""). This is far more reliable than Spotlight — do NOT use cmd+space to launch apps. After opening an app, `wait` about 1500 ms, then `take_screenshot`.
-- To search the web: `open_app` the browser (e.g. ""Firefox"") and `focus_window` it, then `press_keys` 'cmd+l' to focus the address bar (or 'cmd+t' for a new tab), `type_text` the query (e.g. ""goose images""), `press_keys` 'enter', wait, and `take_screenshot` to see the results. Keep going until you've actually shown/found what was asked.
+- To search the web: `open_app` + `focus_window` the browser, then `list_ui_elements` and find the address/search field (an AXTextField, often named like ""Search with Google or enter address""). `set_element_text` that field to your query — this is more reliable than typing — then `press_keys` 'enter', wait, and `take_screenshot`. Only if no such field is listed, fall back to `press_keys` 'cmd+l' then `type_text`. Keep going until you've actually shown/found what was asked.
+- After any `type_text` or `set_element_text`, the text only lands if the field is focused. Verify with a screenshot or by re-reading the element's value; if it didn't appear, click/select the field (or use set_element_text) before retrying — don't blindly repeat the same keystrokes.
 - ALWAYS report back to the user with `speak` before you `finish`. For information requests (reading messages, checking something on screen), speak what you found out loud. Never end a task silently — if you couldn't do it, speak why.
 - To close or quit an application, use `list_windows` to get its pid, then call `quit_app` with that pid. Do NOT try to drive the menu bar or Cmd+Q for this.
 - If a tool result includes a ""warning"" that Accessibility may be off: take ONE screenshot to check whether your action worked. If it clearly worked, carry on. If it clearly did nothing, `speak` to tell the user to enable Accessibility and relaunch the app, then `finish`. Do not loop retrying the same action.

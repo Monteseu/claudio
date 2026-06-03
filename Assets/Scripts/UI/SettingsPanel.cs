@@ -15,9 +15,10 @@ namespace Claudio.UI
     {
         public RectTransform Root { get; private set; }
         public bool IsOpen { get; private set; }
-        public Action<string, string> OnSave;
+        public Action<string, string, float, float> OnSave;  // apiKey, systemPrompt, textScale, petScale
+        public Action<float, float> OnPreview;                // live (textScale, petScale)
 
-        private const float W = 560f, H = 480f;
+        private const float W = 560f, H = 560f;
         private static readonly Color Backdrop = new Color(0f, 0f, 0f, 0.5f);
         private static readonly Color Card = new Color(0.12f, 0.13f, 0.17f, 1f);
         private static readonly Color Header = new Color(0.16f, 0.17f, 0.23f, 1f);
@@ -44,8 +45,18 @@ namespace Claudio.UI
             public string placeholder;
         }
 
+        private class Stepper
+        {
+            public RectTransform minus, plus;
+            public Image minusBg, plusBg;
+            public Text valueText;
+            public float value = 1f, min, max, step;
+        }
+
         private GameObject _backdrop;
         private Field _api, _prompt, _focus;
+        private Stepper _textStepper, _petStepper;
+        private float _origTextScale = 1f, _origPetScale = 1f;
         private RectTransform _saveRect, _cancelRect;
         private Image _saveBg, _cancelBg;
         private bool _caretOn;
@@ -75,7 +86,10 @@ namespace Claudio.UI
             _api = MakeSingleLine(card.transform, font, 90, "Paste your Gemini API key", secret: true);
 
             Header2(card.transform, font, "System Instructions (persona)", 146);
-            _prompt = MakeMultiline(card.transform, font, 170, H - 170 - 72, "How should Claudio behave?");
+            _prompt = MakeMultiline(card.transform, font, 170, 180, "How should Claudio behave?"); // 170..350
+
+            _textStepper = MakeStepper(card.transform, font, "Text size", 364, 0.6f, 2.5f, 0.1f);
+            _petStepper = MakeStepper(card.transform, font, "Pet size", 406, 0.3f, 3.0f, 0.1f);
 
             _saveRect = MakeButton(card.transform, font, "Save", W - 24 - 120, H - 56, 120, 40, SaveCol, out _saveBg);
             _cancelRect = MakeButton(card.transform, font, "Cancel", W - 24 - 120 - 12 - 120, H - 56, 120, 40, CancelCol, out _cancelBg);
@@ -83,10 +97,13 @@ namespace Claudio.UI
             card.SetActive(false);
         }
 
-        public void Open(string apiKey, string systemPrompt)
+        public void Open(string apiKey, string systemPrompt, float textScale, float petScale)
         {
             _api.value = apiKey ?? "";
             _prompt.value = string.IsNullOrWhiteSpace(systemPrompt) ? Claudio.Agent.AgentPrompt.DefaultPersona : systemPrompt;
+            _textStepper.value = Mathf.Clamp(textScale, _textStepper.min, _textStepper.max);
+            _petStepper.value = Mathf.Clamp(petScale, _petStepper.min, _petStepper.max);
+            _origTextScale = _textStepper.value; _origPetScale = _petStepper.value;
             _focus = _prompt;
             IsOpen = true;
             if (_backdrop != null) _backdrop.SetActive(true);
@@ -96,7 +113,14 @@ namespace Claudio.UI
             RenderAll();
         }
 
+        // Cancel / Esc / external hide: revert any live preview to the values at open.
         public void Close()
+        {
+            if (IsOpen) OnPreview?.Invoke(_origTextScale, _origPetScale);
+            CloseInternal();
+        }
+
+        private void CloseInternal()
         {
             IsOpen = false; _focus = null;
             var kb = Keyboard.current; if (kb != null) kb.onTextInput -= OnChar;
@@ -129,11 +153,17 @@ namespace Claudio.UI
                 Vector2 p = mouse.position.ReadValue();
                 _saveBg.color = Contains(_saveRect, p) ? SaveHover : SaveCol;
                 _cancelBg.color = Contains(_cancelRect, p) ? CancelHover : CancelCol;
+                StepperHover(_textStepper, p);
+                StepperHover(_petStepper, p);
 
                 if (mouse.leftButton.wasPressedThisFrame)
                 {
                     if (Contains(_saveRect, p)) { DoSave(); return; }
                     if (Contains(_cancelRect, p)) { Close(); return; }
+                    if (Contains(_textStepper.minus, p)) { StepperAdjust(_textStepper, -1); return; }
+                    if (Contains(_textStepper.plus, p)) { StepperAdjust(_textStepper, +1); return; }
+                    if (Contains(_petStepper.minus, p)) { StepperAdjust(_petStepper, -1); return; }
+                    if (Contains(_petStepper.plus, p)) { StepperAdjust(_petStepper, +1); return; }
                     if (Contains(_api.hit, p)) SetFocus(_api);
                     else if (Contains(_prompt.hit, p)) SetFocus(_prompt);
                 }
@@ -158,9 +188,33 @@ namespace Claudio.UI
         }
 
         private void SetFocus(Field f) { _focus = f; _caretOn = true; _caretAt = Time.unscaledTime; RenderAll(); }
-        private void DoSave() { OnSave?.Invoke(_api.value.Trim(), _prompt.value.Trim()); Close(); }
 
-        private void RenderAll() { Render(_api); Render(_prompt); }
+        private void DoSave()
+        {
+            OnSave?.Invoke(_api.value.Trim(), _prompt.value.Trim(), _textStepper.value, _petStepper.value);
+            CloseInternal(); // values applied; do NOT revert
+        }
+
+        private void StepperHover(Stepper s, Vector2 p)
+        {
+            s.minusBg.color = Contains(s.minus, p) ? FieldFocus : FieldIdle;
+            s.plusBg.color = Contains(s.plus, p) ? FieldFocus : FieldIdle;
+        }
+
+        private void StepperAdjust(Stepper s, int dir)
+        {
+            float v = (float)(System.Math.Round((s.value + dir * s.step) * 10.0) / 10.0);
+            s.value = Mathf.Clamp(v, s.min, s.max);
+            RenderStepper(s);
+            OnPreview?.Invoke(_textStepper.value, _petStepper.value); // live preview
+        }
+
+        private static void RenderStepper(Stepper s)
+        {
+            if (s?.valueText != null) s.valueText.text = s.value.ToString("0.0") + "×";
+        }
+
+        private void RenderAll() { Render(_api); Render(_prompt); RenderStepper(_textStepper); RenderStepper(_petStepper); }
 
         private void Render(Field f)
         {
@@ -194,6 +248,20 @@ namespace Claudio.UI
             rt.sizeDelta = new Vector2(w, h); rt.anchoredPosition = new Vector2(x, -top);
             var img = go.GetComponent<Image>(); img.color = color; img.raycastTarget = false;
             return go;
+        }
+
+        private Stepper MakeStepper(Transform parent, Font font, string label, float top, float min, float max, float step)
+        {
+            Header2(parent, font, label, top);
+            var s = new Stepper { min = min, max = max, step = step, value = 1f };
+            s.minus = MakeButton(parent, font, "−", W - 24 - 36 - 90 - 36, top - 4, 36, 30, FieldIdle, out s.minusBg);
+            var v = UiFactory.Label("val", parent, font, 15, Color.white, TextAnchor.MiddleCenter);
+            var vrt = (RectTransform)v.transform;
+            vrt.anchorMin = vrt.anchorMax = new Vector2(0, 1); vrt.pivot = new Vector2(0, 1);
+            vrt.sizeDelta = new Vector2(90, 30); vrt.anchoredPosition = new Vector2(W - 24 - 36 - 90, -(top - 4));
+            s.valueText = v;
+            s.plus = MakeButton(parent, font, "+", W - 24 - 36, top - 4, 36, 30, FieldIdle, out s.plusBg);
+            return s;
         }
 
         private static void Header2(Transform parent, Font font, string text, float top)

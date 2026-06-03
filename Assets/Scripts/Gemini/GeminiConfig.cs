@@ -19,10 +19,12 @@ namespace Claudio.Gemini
         public string model = "gemini-3.5-flash";
         public string endpoint = "https://generativelanguage.googleapis.com/v1beta";
         public string systemPrompt = ""; // editable persona; empty = use built-in default
-        public float temperature = 0.7f;
+        public float temperature = 0.4f; // lower = steadier tool use, fewer degenerate completions
         public int maxToolIterations = 50;
         public int screenshotMaxEdge = 1568;   // downscale long edge before sending
         public int requestTimeoutSeconds = 120;
+        public float textScale = 1.0f;         // UI font multiplier (input/output bubbles)
+        public float petScale = 1.0f;          // pet size multiplier
 
         // Raw MCP server definitions (Claude-Desktop-style). Kept as a JSON object so we can
         // round-trip it untouched; parsed by McpManager. Example:
@@ -61,6 +63,8 @@ namespace Claudio.Gemini
                 cfg.maxToolIterations = n["maxToolIterations"].AsInt(cfg.maxToolIterations);
                 cfg.screenshotMaxEdge = n["screenshotMaxEdge"].AsInt(cfg.screenshotMaxEdge);
                 cfg.requestTimeoutSeconds = n["requestTimeoutSeconds"].AsInt(cfg.requestTimeoutSeconds);
+                cfg.textScale = UnityEngine.Mathf.Clamp((float)n["textScale"].AsDouble(cfg.textScale), 0.6f, 2.5f);
+                cfg.petScale = UnityEngine.Mathf.Clamp((float)n["petScale"].AsDouble(cfg.petScale), 0.3f, 3f);
                 cfg.mcpServers = n["mcpServers"] as JObject;
             }
             else
@@ -89,7 +93,9 @@ namespace Claudio.Gemini
                     .Set("temperature", temperature)
                     .Set("maxToolIterations", maxToolIterations)
                     .Set("screenshotMaxEdge", screenshotMaxEdge)
-                    .Set("requestTimeoutSeconds", requestTimeoutSeconds);
+                    .Set("requestTimeoutSeconds", requestTimeoutSeconds)
+                    .Set("textScale", textScale)
+                    .Set("petScale", petScale);
                 if (mcpServers != null) o.Set("mcpServers", mcpServers); // round-trip untouched
                 File.WriteAllText(ConfigPath, o.ToJson(true));
             }

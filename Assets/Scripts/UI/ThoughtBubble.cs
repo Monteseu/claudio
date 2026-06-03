@@ -62,6 +62,14 @@ namespace Claudio.UI
             panel.SetActive(false);
         }
 
+        private const int BaseFontSize = 19;
+        public void SetFontScale(float scale)
+        {
+            if (_label == null) return;
+            _label.fontSize = Mathf.Max(8, Mathf.RoundToInt(BaseFontSize * scale));
+            if (!string.IsNullOrEmpty(_label.text)) Relayout();
+        }
+
         public void SetWorking(bool working) { _working = working; if (!working) ScheduleHide(14f); }
         public void AddThought(string text) => Push(text);
         public void AddSpeech(string text) { if (!string.IsNullOrWhiteSpace(text)) Push($"<color=#ffe08a>“{text.Trim()}”</color>"); }

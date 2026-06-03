@@ -40,6 +40,7 @@ public class AgentManager : MonoBehaviour, IAgentObserver
     private CancellationTokenSource _cts;
     private Camera _cam;
     private Renderer[] _renderers;
+    private Vector3 _petBaseScale = Vector3.one;
     private bool _hidden;
     private bool _permWarned;
     private bool _producedOutput;
@@ -92,6 +93,9 @@ public class AgentManager : MonoBehaviour, IAgentObserver
             (_menu != null && (_menu.IsOpen || Time.unscaledTime - _menu.LastInteractionTime < 0.4f));
 
         _renderers = GetComponentsInChildren<Renderer>(true);
+        _petBaseScale = transform.localScale;
+        ApplyTextScale(_config.textScale);
+        ApplyPetScale(_config.petScale);
 
         // Drag the pet without needing to click-to-focus first.
         _desktop.EnableDragWhenUnfocused();
@@ -135,6 +139,7 @@ public class AgentManager : MonoBehaviour, IAgentObserver
         _settings = canvasGo.AddComponent<SettingsPanel>();
         _settings.Build(canvasGo.transform, font);
         _settings.OnSave = OnSettingsSave;
+        _settings.OnPreview = (ts, ps) => { ApplyTextScale(ts); ApplyPetScale(ps); };
 
         _menu = canvasGo.AddComponent<Claudio.UI.ContextMenu>();
         _menu.Build(canvasGo.transform, font, new System.Collections.Generic.List<(string, System.Action)>
@@ -158,18 +163,25 @@ public class AgentManager : MonoBehaviour, IAgentObserver
         if (_settings.Root != null)
             _settings.Root.position = new Vector3(Screen.width * 0.5f, Screen.height * 0.5f, 0f);
         _input.Hide();
-        _settings.Open(_config.apiKey, _config.systemPrompt);
+        _settings.Open(_config.apiKey, _config.systemPrompt, _config.textScale, _config.petScale);
     }
 
-    private void OnSettingsSave(string apiKey, string systemPrompt)
+    private void OnSettingsSave(string apiKey, string systemPrompt, float textScale, float petScale)
     {
         _config.apiKey = apiKey;
         _config.systemPrompt = systemPrompt;
+        _config.textScale = textScale;
+        _config.petScale = petScale;
         _config.Save();
         BuildLoop(); // apply the new system instructions immediately
+        ApplyTextScale(textScale);
+        ApplyPetScale(petScale);
         ClaudioLog.Log("ui", "settings saved");
         _thought.Notify("<color=#9ad>Settings saved.</color>");
     }
+
+    private void ApplyTextScale(float s) { _input?.SetFontScale(s); _thought?.SetFontScale(s); }
+    private void ApplyPetScale(float s) { transform.localScale = _petBaseScale * Mathf.Max(0.05f, s); }
 
     private void OnUnityLog(string condition, string stackTrace, LogType type)
     {

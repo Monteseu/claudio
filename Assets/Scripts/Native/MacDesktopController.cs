@@ -134,6 +134,17 @@ namespace Claudio.Native
         public bool FocusApp(long pid) => Safe(() => NativeBindings.Claudio_FocusApp(pid), false);
         public bool QuitApp(long pid) => Safe(() => NativeBindings.Claudio_QuitApp(pid), false);
 
+        public string GetUIElements(long pid) => Safe(() =>
+        {
+            IntPtr ptr = NativeBindings.Claudio_GetUIElements(pid);
+            if (ptr == IntPtr.Zero) return "[]";
+            string s = Marshal.PtrToStringUTF8(ptr);
+            NativeBindings.Claudio_FreeString(ptr);
+            return string.IsNullOrEmpty(s) ? "[]" : s;
+        }, "[]");
+        public bool PressElement(int elementId) => Safe(() => NativeBindings.Claudio_PressElement(elementId), false);
+        public bool SetElementText(int elementId, string text) => Safe(() => NativeBindings.Claudio_SetElementValue(elementId, text ?? ""), false);
+
         // Launch/activate an app via `open -a`. Reliable and needs no Accessibility permission.
         public void OpenApp(string appName) => SafeVoid(() =>
         {

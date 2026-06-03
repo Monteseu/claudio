@@ -447,6 +447,107 @@ bool Claudio_QuitApp(long pid) {
     return [appRef terminate];
 }
 
+#pragma mark - Accessibility tree (deterministic element interaction)
+
+// Retained AXUIElementRefs from the last GetUIElements call, indexed by the ids we returned.
+static CFMutableArrayRef g_axElements = NULL;
+
+static NSString *AXGetString(AXUIElementRef el, CFStringRef attr) {
+    CFTypeRef v = NULL;
+    if (AXUIElementCopyAttributeValue(el, attr, &v) == kAXErrorSuccess && v) {
+        NSString *result = nil;
+        if (CFGetTypeID(v) == CFStringGetTypeID()) result = [(__bridge NSString *)v copy];
+        else if (CFGetTypeID(v) == CFNumberGetTypeID()) result = [(__bridge NSNumber *)v stringValue];
+        CFRelease(v);
+        return result;
+    }
+    return nil;
+}
+
+static NSSet *AXInterestingRoles(void) {
+    static NSSet *s = nil; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        s = [NSSet setWithArray:@[ @"AXButton", @"AXMenuButton", @"AXPopUpButton", @"AXMenuItem",
+            @"AXMenuBarItem", @"AXTextField", @"AXTextArea", @"AXSearchField", @"AXCheckBox",
+            @"AXRadioButton", @"AXLink", @"AXTabButton", @"AXComboBox", @"AXSlider", @"AXStaticText",
+            @"AXCell", @"AXDisclosureTriangle", @"AXImage" ]];
+    });
+    return s;
+}
+
+static void Claudio_WalkAX(AXUIElementRef el, int depth, NSMutableArray *out) {
+    if (!el || depth > 16 || out.count >= 200) return;
+
+    NSString *role = AXGetString(el, kAXRoleAttribute);
+    NSString *title = AXGetString(el, kAXTitleAttribute);
+    NSString *desc = AXGetString(el, kAXDescriptionAttribute);
+    NSString *value = AXGetString(el, kAXValueAttribute);
+
+    CGPoint pos = CGPointZero; CGSize size = CGSizeZero;
+    AXValueRef pv = NULL, sv = NULL;
+    if (AXUIElementCopyAttributeValue(el, kAXPositionAttribute, (CFTypeRef *)&pv) == kAXErrorSuccess && pv) {
+        AXValueGetValue(pv, kAXValueCGPointType, &pos); CFRelease(pv);
+    }
+    if (AXUIElementCopyAttributeValue(el, kAXSizeAttribute, (CFTypeRef *)&sv) == kAXErrorSuccess && sv) {
+        AXValueGetValue(sv, kAXValueCGSizeType, &size); CFRelease(sv);
+    }
+
+    if (role && [AXInterestingRoles() containsObject:role] && size.width > 1 && size.height > 1) {
+        int eid = (int)CFArrayGetCount(g_axElements);
+        CFArrayAppendValue(g_axElements, el); // CFType callbacks retain it
+        NSString *name = title.length ? title : (desc.length ? desc : @"");
+        NSString *val = value ?: @"";
+        if (val.length > 160) val = [[val substringToIndex:160] stringByAppendingString:@"…"];
+        [out addObject:@{ @"id": @(eid), @"role": role, @"name": name ?: @"", @"value": val,
+                          @"x": @(pos.x), @"y": @(pos.y), @"w": @(size.width), @"h": @(size.height) }];
+    }
+
+    CFArrayRef kids = NULL;
+    if (AXUIElementCopyAttributeValue(el, kAXChildrenAttribute, (CFTypeRef *)&kids) == kAXErrorSuccess && kids) {
+        CFIndex n = CFArrayGetCount(kids);
+        for (CFIndex i = 0; i < n && out.count < 200; i++)
+            Claudio_WalkAX((AXUIElementRef)CFArrayGetValueAtIndex(kids, i), depth + 1, out);
+        CFRelease(kids);
+    }
+}
+
+// Returns JSON array of interactive/labeled elements of the app's focused window.
+// Free with Claudio_FreeString. Element ids are valid until the next GetUIElements call.
+char *Claudio_GetUIElements(long pid) {
+    if (g_axElements) { CFRelease(g_axElements); g_axElements = NULL; }
+    g_axElements = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+
+    AXUIElementRef app = AXUIElementCreateApplication((pid_t)pid);
+    if (!app) return Claudio_CopyCString(@"[]");
+
+    AXUIElementRef win = NULL;
+    if (AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, (CFTypeRef *)&win) != kAXErrorSuccess || !win)
+        AXUIElementCopyAttributeValue(app, kAXMainWindowAttribute, (CFTypeRef *)&win);
+
+    NSMutableArray *out = [NSMutableArray array];
+    if (win) { Claudio_WalkAX(win, 0, out); CFRelease(win); }
+    CFRelease(app);
+
+    NSData *json = [NSJSONSerialization dataWithJSONObject:out options:0 error:nil];
+    NSString *str = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    return Claudio_CopyCString(str ?: @"[]");
+}
+
+bool Claudio_PressElement(int elementId) {
+    if (!g_axElements || elementId < 0 || elementId >= CFArrayGetCount(g_axElements)) return false;
+    AXUIElementRef el = (AXUIElementRef)CFArrayGetValueAtIndex(g_axElements, elementId);
+    return AXUIElementPerformAction(el, kAXPressAction) == kAXErrorSuccess;
+}
+
+bool Claudio_SetElementValue(int elementId, const char *text) {
+    if (!g_axElements || elementId < 0 || elementId >= CFArrayGetCount(g_axElements)) return false;
+    AXUIElementRef el = (AXUIElementRef)CFArrayGetValueAtIndex(g_axElements, elementId);
+    CFStringRef s = CFStringCreateWithCString(NULL, text ? text : "", kCFStringEncodingUTF8);
+    AXError e = AXUIElementSetAttributeValue(el, kAXValueAttribute, s);
+    if (s) CFRelease(s);
+    return e == kAXErrorSuccess;
+}
+
 #pragma mark - Menu bar item + global hotkey (poll model)
 
 static volatile int g_toggleRequested = 0;

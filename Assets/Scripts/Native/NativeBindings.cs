@@ -45,6 +45,11 @@ namespace Claudio.Native
         [DllImport(LIB)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool Claudio_FocusApp(long pid);
         [DllImport(LIB)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool Claudio_QuitApp(long pid);
 
+        // Accessibility tree
+        [DllImport(LIB)] public static extern IntPtr Claudio_GetUIElements(long pid);
+        [DllImport(LIB)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool Claudio_PressElement(int elementId);
+        [DllImport(LIB)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool Claudio_SetElementValue(int elementId, [MarshalAs(UnmanagedType.LPUTF8Str)] string text);
+
         // --- Menu bar + hotkey ---
         [DllImport(LIB)] public static extern void Claudio_EnableDragWhenUnfocused();
         [DllImport(LIB)] public static extern void Claudio_SetWindowDragEnabled([MarshalAs(UnmanagedType.I1)] bool enabled);

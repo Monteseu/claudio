@@ -25,6 +25,12 @@ namespace Claudio.UI
         private const string DefaultPlaceholder = "Ask me to do something…";
 
         public bool IsActive => _active;
+        private const int BaseFontSize = 20;
+
+        public void SetFontScale(float scale)
+        {
+            if (_label != null) { _label.fontSize = Mathf.Max(8, Mathf.RoundToInt(BaseFontSize * scale)); Render(); }
+        }
 
         public void Build(Transform canvas, Font font)
         {

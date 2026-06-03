@@ -18,7 +18,7 @@ namespace Claudio.UI
             var go = new GameObject("ThinkingDots", typeof(RectTransform));
             go.transform.SetParent(canvas, false);
             Root = (RectTransform)go.transform;
-            Root.pivot = new Vector2(0.5f, 0.5f);
+            Root.pivot = new Vector2(0.5f, 1f);
             Root.sizeDelta = new Vector2(64, 28);
 
             _dots = new Text[3];
@@ -30,7 +30,7 @@ namespace Claudio.UI
                 rt.anchorMin = rt.anchorMax = new Vector2(0.5f, 0.5f);
                 rt.pivot = new Vector2(0.5f, 0.5f);
                 rt.sizeDelta = new Vector2(20, 28);
-                rt.anchoredPosition = new Vector2((i - 1) * 18f, 0f);
+                rt.anchoredPosition = new Vector2((i - 1) * 18f, -20f);
                 _dots[i] = t;
             }
             go.SetActive(false);

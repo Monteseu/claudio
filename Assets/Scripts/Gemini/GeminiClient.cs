@@ -29,29 +29,37 @@ namespace Claudio.Gemini
                 return new GeminiResponse { Ok = false, Error = $"No Gemini API key. Set it in {GeminiConfig.ConfigPath} or GEMINI_API_KEY." };
 
             string url = $"{_cfg.endpoint}/models/{_cfg.model}:generateContent?key={_cfg.apiKey}";
-            string body = BuildRequestJson(systemInstruction, contents, tools);
+            byte[] raw = Encoding.UTF8.GetBytes(BuildRequestJson(systemInstruction, contents, tools));
 
-            using (var req = new UnityWebRequest(url, "POST"))
+            const int maxAttempts = 3;
+            string lastErr = "request failed";
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
             {
-                byte[] raw = Encoding.UTF8.GetBytes(body);
-                req.uploadHandler = new UploadHandlerRaw(raw);
-                req.downloadHandler = new DownloadHandlerBuffer();
-                req.SetRequestHeader("Content-Type", "application/json");
-                req.timeout = _cfg.requestTimeoutSeconds;
-
-                ClaudioLog.Log("gemini", $"POST {_cfg.model}:generateContent ({raw.Length}B, {contents.Count} turns)");
-                await SendAsync(req);
-
-                if (req.result != UnityWebRequest.Result.Success)
+                using (var req = new UnityWebRequest(url, "POST"))
                 {
-                    string detail = req.downloadHandler?.text;
-                    string err = $"HTTP {(int)req.responseCode} {req.error}: {Truncate(detail, 500)}";
-                    ClaudioLog.Log("gemini", "request failed: " + err);
-                    return new GeminiResponse { Ok = false, Error = err };
+                    req.uploadHandler = new UploadHandlerRaw(raw);
+                    req.downloadHandler = new DownloadHandlerBuffer();
+                    req.SetRequestHeader("Content-Type", "application/json");
+                    req.timeout = _cfg.requestTimeoutSeconds;
+
+                    ClaudioLog.Log("gemini", $"POST {_cfg.model}:generateContent ({raw.Length}B, {contents.Count} turns, attempt {attempt})");
+                    await SendAsync(req);
+
+                    if (req.result == UnityWebRequest.Result.Success)
+                    {
+                        ClaudioLog.Log("gemini", $"response {(int)req.responseCode} ({req.downloadHandler.text?.Length ?? 0}B)");
+                        return ParseResponse(req.downloadHandler.text);
+                    }
+
+                    int code = (int)req.responseCode;
+                    lastErr = $"HTTP {code} {req.error}: {Truncate(req.downloadHandler?.text, 500)}";
+                    bool transient = code == 0 || code == 429 || code >= 500; // network / rate-limit / server
+                    ClaudioLog.Log("gemini", $"request failed ({(transient ? "transient" : "fatal")}): {lastErr}");
+                    if (!transient || attempt == maxAttempts) break;
                 }
-                ClaudioLog.Log("gemini", $"response {(int)req.responseCode} ({req.downloadHandler.text?.Length ?? 0}B)");
-                return ParseResponse(req.downloadHandler.text);
+                await Task.Delay(500 * (1 << (attempt - 1))); // 0.5s, 1s backoff
             }
+            return new GeminiResponse { Ok = false, Error = lastErr };
         }
 
         private static Task SendAsync(UnityWebRequest req)

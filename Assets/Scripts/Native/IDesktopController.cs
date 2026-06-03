@@ -28,6 +28,11 @@ namespace Claudio.Native
         bool SetWindowBounds(long pid, int windowIndex, double x, double y, double w, double h);
         bool FocusApp(long pid);
         bool QuitApp(long pid);
+
+        // Accessibility tree — deterministic element interaction (needs Accessibility permission).
+        string GetUIElements(long pid);          // JSON array of {id,role,name,value,x,y,w,h}
+        bool PressElement(int elementId);        // activate an element from the last GetUIElements
+        bool SetElementText(int elementId, string text);
         void OpenApp(string appName); // launch/activate an app by name (no permission needed)
 
         // Input — coordinates are GLOBAL POINTS (top-left origin). The tool layer converts

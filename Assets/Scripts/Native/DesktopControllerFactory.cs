@@ -35,6 +35,9 @@ namespace Claudio.Native
         public bool SetWindowBounds(long pid, int windowIndex, double x, double y, double w, double h) => false;
         public bool FocusApp(long pid) => false;
         public bool QuitApp(long pid) => false;
+        public string GetUIElements(long pid) => "[]";
+        public bool PressElement(int elementId) => false;
+        public bool SetElementText(int elementId, string text) => false;
         public void OpenApp(string appName) { }
         public void MouseMove(double x, double y) { }
         public void Click(double x, double y, int button = 0, int clickCount = 1) { }

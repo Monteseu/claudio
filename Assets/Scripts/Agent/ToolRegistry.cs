@@ -100,15 +100,23 @@ namespace Claudio.Agent
 
         // Tools that synthesize mouse/keyboard input — useless without Accessibility permission.
         private static readonly HashSet<string> _inputTools = new HashSet<string>
-        { "click", "drag", "move_mouse", "scroll", "type_text", "press_keys" };
+        { "click", "drag", "move_mouse", "scroll", "type_text", "press_keys",
+          "list_ui_elements", "press_element", "set_element_text" };
 
         public async Task<ToolResult> Dispatch(string name, JObject args)
         {
             if (!_tools.TryGetValue(name, out var tool))
                 return ToolResult.Error($"Unknown tool '{name}'.");
 
+            args ??= new JObject();
+
+            // Validate required arguments against the tool's schema before running it.
+            string missing = MissingRequired(tool, args);
+            if (missing != null)
+                return ToolResult.Error($"Missing required argument(s) for {name}: {missing}.");
+
             ToolResult result;
-            try { result = await tool.ExecuteAsync(args ?? new JObject()); }
+            try { result = await tool.ExecuteAsync(args); }
             catch (Exception e) { return ToolResult.Error($"{name} threw: {e.Message}"); }
 
             // Don't hard-block on the permission check (it reads stale until the app is
@@ -123,6 +131,22 @@ namespace Claudio.Agent
                     "System Settings → Privacy & Security → Accessibility AND fully quit & relaunch the app (macOS applies it only on relaunch), then finish.");
             }
             return result;
+        }
+
+        // Returns a comma-separated list of missing required args, or null if all present.
+        private static string MissingRequired(AgentTool tool, JObject args)
+        {
+            var req = tool.Parameters?["required"] as JArray;
+            if (req == null) return null;
+            string missing = null;
+            for (int i = 0; i < req.Count; i++)
+            {
+                string key = req[i].AsString("");
+                if (string.IsNullOrEmpty(key)) continue;
+                if (!args.Has(key) || args[key].IsNull)
+                    missing = missing == null ? key : missing + ", " + key;
+            }
+            return missing;
         }
 
         /// <summary>Capture a whole display for the model. Returns (response, displayedImage).</summary>
@@ -402,6 +426,47 @@ namespace Claudio.Agent
                 {
                     _desktop.PressKeys(args["keys"].AsString(""));
                     return Task.FromResult(ToolResult.Ok("pressed"));
+                }
+            });
+
+            Add(new AgentTool
+            {
+                Name = "list_ui_elements",
+                Description = "List the clickable/labeled UI elements (buttons, text fields, links, menu items…) of an app's focused window via Accessibility, each with an id, role, name, and value. PREFER this + press_element/set_element_text over guessing pixel coordinates — it's far more reliable.",
+                Parameters = Schema.Object(
+                    ("pid", Schema.Prop(Schema.INT, "Process id of the app (from list_windows)."), true)),
+                ExecuteAsync = args =>
+                {
+                    string json = _desktop.GetUIElements(args["pid"].AsLong(0));
+                    JNode.TryParse(json, out var elements);
+                    return Task.FromResult(ToolResult.Data(new JObject().Set("elements", elements ?? new JArray())));
+                }
+            });
+
+            Add(new AgentTool
+            {
+                Name = "press_element",
+                Description = "Activate (click) a UI element by its id from the most recent list_ui_elements call. Reliable for buttons, links, menu items, checkboxes.",
+                Parameters = Schema.Object(
+                    ("element_id", Schema.Prop(Schema.INT, "id from list_ui_elements."), true)),
+                ExecuteAsync = args =>
+                {
+                    bool ok = _desktop.PressElement(args["element_id"].AsInt(-1));
+                    return Task.FromResult(ok ? ToolResult.Ok("pressed") : ToolResult.Error("could not press element (re-run list_ui_elements; ids change between calls)"));
+                }
+            });
+
+            Add(new AgentTool
+            {
+                Name = "set_element_text",
+                Description = "Set the text of a text field/area element by id (from list_ui_elements), e.g. to fill a search box or form field. Then press the submit button or press_keys 'enter'.",
+                Parameters = Schema.Object(
+                    ("element_id", Schema.Prop(Schema.INT, "id from list_ui_elements."), true),
+                    ("text", Schema.Prop(Schema.STR, "Text to set."), true)),
+                ExecuteAsync = args =>
+                {
+                    bool ok = _desktop.SetElementText(args["element_id"].AsInt(-1), args["text"].AsString(""));
+                    return Task.FromResult(ok ? ToolResult.Ok("set") : ToolResult.Error("could not set element text (is it an editable field? re-run list_ui_elements)"));
                 }
             });
 
