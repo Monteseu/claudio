@@ -31,11 +31,36 @@ The model defaults to `gemini-3.5-flash`; `temperature`, `maxToolIterations`, an
 
 ### 2. macOS permissions
 The agent needs two TCC permissions, granted in **System Settings → Privacy & Security**:
-- **Screen Recording** — for screenshots (and window titles).
+- **Screen Recording** — REQUIRED to see other apps. Without it, macOS blanks every other
+  app's window from screenshots (you'll only capture the wallpaper + the pet).
 - **Accessibility** — for synthetic mouse/keyboard events, window move/resize, and the global hotkey.
 
-On first launch Claudio requests both. **Permissions stick to a stable, code-signed app**,
-so test automation against a built `.app`, not the Editor (in the Editor they attach to Unity itself).
+After enabling either one you must **fully quit and relaunch** the app — macOS only applies
+TCC grants on relaunch. Confirm via right-click → **Get Log**: the startup line should read
+`screen=True accessibility=True`.
+
+### 2a. Make permissions persist across rebuilds (code signing)
+Unity produces an **unsigned** `.app`, and macOS treats every rebuild as a brand-new app — so
+your Screen Recording / Accessibility grants are forgotten each build. To keep them, sign every
+build with a **stable self-signed certificate** (one-time setup):
+
+1. Open **Keychain Access** → menu **Keychain Access → Certificate Assistant → Create a Certificate…**
+2. Name: **`Claudio Self-Signed`**, Identity Type: **Self-Signed Root**, Certificate Type: **Code Signing** → Create.
+3. (Keep the default "login" keychain.)
+
+Now the post-build hook ([ClaudioPostBuild.cs](Assets/Scripts/Editor/ClaudioPostBuild.cs)) signs each
+macOS build with that identity automatically. Grant the two permissions once and they persist across
+rebuilds. To use a different cert / Developer ID, set the `CLAUDIO_SIGN_IDENTITY` env var.
+
+Also keep a **stable Bundle Identifier** (Player Settings → Identification) — TCC keys on
+bundle id + signing identity.
+
+To sign an existing build without rebuilding:
+```sh
+codesign --force --deep --sign "Claudio Self-Signed" Builds/<YourApp>.app
+```
+
+The Editor attaches permissions to Unity itself (flaky); prefer testing a signed `.app`.
 
 ### 3. Rebuild the native plugin (only if you edit `NativePlugin/ClaudioNative.m`)
 ```sh
@@ -52,6 +77,41 @@ Produces a universal (arm64 + x86_64) `Assets/Plugins/macOS/ClaudioNative.bundle
 
 ## Editor smoke tests
 `Tools → Claudio →` Check Permissions / Capture Main Display / List Windows / Type 'hello'.
+
+## MCP servers (e.g. Slack)
+Claudio can connect to **MCP servers** and expose their tools to the agent alongside the
+built-in ones — far more reliable than screen-clicking for apps that have an API. Configure
+them in `agentconfig.json` under `mcpServers` (Claude-Desktop-style). Each server's tools are
+prefixed with its key (e.g. `slack_conversations_history`) and a JSON-Schema→Gemini bridge
+adapts their parameters automatically. Connection happens in the background at launch
+(right-click → Get Log shows `[mcp]` lines; a bubble confirms "Connected slack (N tools)").
+
+**Important:** a GUI `.app` has a minimal `PATH`, so use **absolute** command paths.
+
+### Slack via korotovsky/slack-mcp-server (user token — reads your own DMs)
+Add to `agentconfig.json`:
+```json
+"mcpServers": {
+  "slack": {
+    "command": "/Users/paupinto/.nvm/versions/node/v22.4.0/bin/npx",
+    "args": ["-y", "slack-mcp-server@latest", "--transport", "stdio"],
+    "env": {
+      "SLACK_MCP_XOXC_TOKEN": "xoxc-...",
+      "SLACK_MCP_XOXD_TOKEN": "xoxd-...",
+      "SLACK_MCP_ADD_MESSAGE_TOOL": "true"
+    }
+  }
+}
+```
+- **`xoxc` / `xoxd` tokens** come from your logged-in Slack web session (browser): `xoxc-…` is the
+  workspace token, `xoxd-…` is the `d` cookie. (Alternatively use a single `SLACK_MCP_XOXP_TOKEN`
+  = `xoxp-…` user OAuth token.) See the server's README for extraction steps.
+- `SLACK_MCP_ADD_MESSAGE_TOOL=true` enables posting (`conversations_add_message`); omit it for read-only.
+- Tools exposed (prefixed `slack_`): `conversations_history`, `conversations_replies`,
+  `conversations_add_message`, `channels_list`, `conversations_unreads`, `users_search`.
+
+The agent is told to prefer these `slack_…` tools over clicking the Slack UI. Restart the app
+after editing `mcpServers`.
 
 ## Agent tools
 `take_screenshot, list_windows, focus_window, move_window, resize_window, move_mouse,

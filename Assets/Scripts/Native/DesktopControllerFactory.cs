@@ -30,15 +30,21 @@ namespace Claudio.Native
         public void RequestAccessibilityPermission() { }
         public List<DisplayInfo> GetDisplays() => new List<DisplayInfo>();
         public ScreenCapture CaptureScreen(int displayIndex = 0) => new ScreenCapture();
+        public ScreenCapture CaptureWindow(long windowId) => new ScreenCapture();
         public List<WindowInfo> ListWindows() => new List<WindowInfo>();
         public bool SetWindowBounds(long pid, int windowIndex, double x, double y, double w, double h) => false;
         public bool FocusApp(long pid) => false;
-        public void MouseMove(double px, double py, int displayIndex = 0) { }
-        public void Click(double px, double py, int button = 0, int clickCount = 1, int displayIndex = 0) { }
-        public void Drag(double px1, double py1, double px2, double py2, int button = 0, int displayIndex = 0) { }
-        public void Scroll(double px, double py, int dx, int dy, int displayIndex = 0) { }
+        public bool QuitApp(long pid) => false;
+        public void OpenApp(string appName) { }
+        public void MouseMove(double x, double y) { }
+        public void Click(double x, double y, int button = 0, int clickCount = 1) { }
+        public void Drag(double x1, double y1, double x2, double y2, int button = 0) { }
+        public void Scroll(double x, double y, int dx, int dy) { }
         public void TypeText(string text) { }
         public void PressKeys(string combo) { }
+        public void Speak(string text) { }
+        public void EnableDragWhenUnfocused() { }
+        public void SetWindowDragEnabled(bool enabled) { }
         public void InstallStatusItem() { }
         public void RemoveStatusItem() { }
         public void InstallHotkey() { }

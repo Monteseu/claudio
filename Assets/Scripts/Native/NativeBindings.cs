@@ -27,6 +27,7 @@ namespace Claudio.Native
         [DllImport(LIB)] public static extern int Claudio_GetDisplayCount();
         [DllImport(LIB)] public static extern void Claudio_GetDisplayBounds(int index, out double x, out double y, out double w, out double h);
         [DllImport(LIB)] public static extern IntPtr Claudio_CaptureDisplay(int displayIndex, out int outLen, out int outWidthPx, out int outHeightPx, out float outScale);
+        [DllImport(LIB)] public static extern IntPtr Claudio_CaptureWindow(long windowId, out int outLen, out int outWidthPx, out int outHeightPx, out float outScale, out double outOriginX, out double outOriginY);
 
         // --- Mouse (global points, top-left origin) ---
         [DllImport(LIB)] public static extern void Claudio_MouseMove(double x, double y);
@@ -42,8 +43,11 @@ namespace Claudio.Native
         [DllImport(LIB)] public static extern IntPtr Claudio_ListWindows();
         [DllImport(LIB)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool Claudio_SetWindowBounds(long pid, int windowIndex, double x, double y, double w, double h);
         [DllImport(LIB)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool Claudio_FocusApp(long pid);
+        [DllImport(LIB)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool Claudio_QuitApp(long pid);
 
         // --- Menu bar + hotkey ---
+        [DllImport(LIB)] public static extern void Claudio_EnableDragWhenUnfocused();
+        [DllImport(LIB)] public static extern void Claudio_SetWindowDragEnabled([MarshalAs(UnmanagedType.I1)] bool enabled);
         [DllImport(LIB)] public static extern void Claudio_InstallStatusItem();
         [DllImport(LIB)] public static extern void Claudio_RemoveStatusItem();
         [DllImport(LIB)] public static extern void Claudio_InstallHotkey();

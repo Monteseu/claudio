@@ -21,19 +21,28 @@ namespace Claudio.Native
         // Displays / capture
         List<DisplayInfo> GetDisplays();
         ScreenCapture CaptureScreen(int displayIndex = 0);
+        ScreenCapture CaptureWindow(long windowId);
 
         // Windows
         List<WindowInfo> ListWindows();
         bool SetWindowBounds(long pid, int windowIndex, double x, double y, double w, double h);
         bool FocusApp(long pid);
+        bool QuitApp(long pid);
+        void OpenApp(string appName); // launch/activate an app by name (no permission needed)
 
-        // Input — (px, py) are pixel coords within the captured screenshot of displayIndex.
-        void MouseMove(double px, double py, int displayIndex = 0);
-        void Click(double px, double py, int button = 0, int clickCount = 1, int displayIndex = 0);
-        void Drag(double px1, double py1, double px2, double py2, int button = 0, int displayIndex = 0);
-        void Scroll(double px, double py, int dx, int dy, int displayIndex = 0);
+        // Input — coordinates are GLOBAL POINTS (top-left origin). The tool layer converts
+        // screenshot pixels -> global points before calling these.
+        void MouseMove(double x, double y);
+        void Click(double x, double y, int button = 0, int clickCount = 1);
+        void Drag(double x1, double y1, double x2, double y2, int button = 0);
+        void Scroll(double x, double y, int dx, int dy);
         void TypeText(string text);
         void PressKeys(string combo);
+        void Speak(string text);   // text-to-speech (the pet's voice)
+
+        // Let the pet window be dragged without first clicking to focus it.
+        void EnableDragWhenUnfocused();
+        void SetWindowDragEnabled(bool enabled); // disable while a UI panel is open
 
         // Menu-bar item + global hotkey (show/hide)
         void InstallStatusItem();

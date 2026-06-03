@@ -87,6 +87,27 @@ namespace Claudio.Native
             return cap;
         }
 
+        public ScreenCapture CaptureWindow(long windowId)
+        {
+            var cap = new ScreenCapture { displayIndex = -1 };
+            try
+            {
+                IntPtr ptr = NativeBindings.Claudio_CaptureWindow(windowId, out int len, out int wpx, out int hpx,
+                    out float scale, out double ox, out double oy);
+                if (ptr == IntPtr.Zero || len <= 0) return cap;
+                cap.png = new byte[len];
+                Marshal.Copy(ptr, cap.png, 0, len);
+                NativeBindings.Claudio_FreeBuffer(ptr);
+                cap.widthPx = wpx;
+                cap.heightPx = hpx;
+                cap.scale = scale > 0 ? scale : 1f;
+                cap.originX = ox;
+                cap.originY = oy;
+            }
+            catch (Exception e) { Debug.LogError($"[Claudio] CaptureWindow failed: {e.Message}"); }
+            return cap;
+        }
+
         // --- Windows ---
         public List<WindowInfo> ListWindows()
         {
@@ -111,45 +132,50 @@ namespace Claudio.Native
             => Safe(() => NativeBindings.Claudio_SetWindowBounds(pid, windowIndex, x, y, w, h), false);
 
         public bool FocusApp(long pid) => Safe(() => NativeBindings.Claudio_FocusApp(pid), false);
+        public bool QuitApp(long pid) => Safe(() => NativeBindings.Claudio_QuitApp(pid), false);
 
-        // --- Input (pixel -> point conversion happens here) ---
-        private void PxToPoint(double px, double py, int displayIndex, out double x, out double y)
+        // Launch/activate an app via `open -a`. Reliable and needs no Accessibility permission.
+        public void OpenApp(string appName) => SafeVoid(() =>
         {
-            var d = DisplayOrDefault(displayIndex);
-            float scale = d.scale > 0 ? d.scale : 1f;
-            x = d.x + px / scale;
-            y = d.y + py / scale;
-        }
+            if (string.IsNullOrWhiteSpace(appName)) return;
+            var psi = new System.Diagnostics.ProcessStartInfo("/usr/bin/open")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-a");
+            psi.ArgumentList.Add(appName);
+            System.Diagnostics.Process.Start(psi);
+        });
 
-        public void MouseMove(double px, double py, int displayIndex = 0)
-        {
-            PxToPoint(px, py, displayIndex, out double x, out double y);
-            SafeVoid(() => NativeBindings.Claudio_MouseMove(x, y));
-        }
-
-        public void Click(double px, double py, int button = 0, int clickCount = 1, int displayIndex = 0)
-        {
-            PxToPoint(px, py, displayIndex, out double x, out double y);
-            SafeVoid(() => NativeBindings.Claudio_MouseClick(x, y, button, clickCount));
-        }
-
-        public void Drag(double px1, double py1, double px2, double py2, int button = 0, int displayIndex = 0)
-        {
-            PxToPoint(px1, py1, displayIndex, out double x1, out double y1);
-            PxToPoint(px2, py2, displayIndex, out double x2, out double y2);
-            SafeVoid(() => NativeBindings.Claudio_MouseDrag(x1, y1, x2, y2, button));
-        }
-
-        public void Scroll(double px, double py, int dx, int dy, int displayIndex = 0)
-        {
-            PxToPoint(px, py, displayIndex, out double x, out double y);
-            SafeVoid(() => NativeBindings.Claudio_Scroll(x, y, dx, dy));
-        }
+        // --- Input (coordinates are global points; conversion happens in the tool layer) ---
+        public void MouseMove(double x, double y) => SafeVoid(() => NativeBindings.Claudio_MouseMove(x, y));
+        public void Click(double x, double y, int button = 0, int clickCount = 1)
+            => SafeVoid(() => NativeBindings.Claudio_MouseClick(x, y, button, clickCount));
+        public void Drag(double x1, double y1, double x2, double y2, int button = 0)
+            => SafeVoid(() => NativeBindings.Claudio_MouseDrag(x1, y1, x2, y2, button));
+        public void Scroll(double x, double y, int dx, int dy)
+            => SafeVoid(() => NativeBindings.Claudio_Scroll(x, y, dx, dy));
 
         public void TypeText(string text) => SafeVoid(() => NativeBindings.Claudio_TypeText(text ?? ""));
         public void PressKeys(string combo) => SafeVoid(() => NativeBindings.Claudio_PressKeys(combo ?? ""));
 
+        // Speak via the macOS `say` command. Runs detached so it doesn't block the pet.
+        public void Speak(string text) => SafeVoid(() =>
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            var psi = new System.Diagnostics.ProcessStartInfo("/usr/bin/say")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add(text);
+            System.Diagnostics.Process.Start(psi);
+        });
+
         // --- Menu bar + hotkey ---
+        public void EnableDragWhenUnfocused() => SafeVoid(() => NativeBindings.Claudio_EnableDragWhenUnfocused());
+        public void SetWindowDragEnabled(bool enabled) => SafeVoid(() => NativeBindings.Claudio_SetWindowDragEnabled(enabled));
         public void InstallStatusItem() => SafeVoid(() => NativeBindings.Claudio_InstallStatusItem());
         public void RemoveStatusItem() => SafeVoid(() => NativeBindings.Claudio_RemoveStatusItem());
         public void InstallHotkey() => SafeVoid(() => NativeBindings.Claudio_InstallHotkey());

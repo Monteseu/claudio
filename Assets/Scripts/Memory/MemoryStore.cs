@@ -22,8 +22,9 @@ namespace Claudio.Memory
         private readonly List<ChatContent> _history = new List<ChatContent>();
         private readonly string _sessionId;
 
-        /// <summary>Keep at most this many of the most recent turns in the live context.</summary>
-        public int MaxTurns = 60;
+        /// <summary>Soft cap on turns kept in the live context (the window may extend back to
+        /// the nearest user prompt so it always starts on a valid boundary).</summary>
+        public int MaxTurns = 120;
 
         public MemoryStore(string sessionId = null)
         {
@@ -38,12 +39,39 @@ namespace Claudio.Memory
         public List<ChatContent> Contents()
         {
             if (_history.Count <= MaxTurns) return new List<ChatContent>(_history);
-            // Keep the most recent MaxTurns turns. (Summarization of the dropped prefix
-            // can be inserted here later.)
-            return _history.GetRange(_history.Count - MaxTurns, MaxTurns);
+            // The window MUST begin on a genuine user prompt, or the API rejects it (a
+            // function-call turn must follow a user/response turn, and a response turn must
+            // follow a call turn). Scan backward from the cap to the nearest user prompt.
+            int start = _history.Count - MaxTurns;
+            while (start > 0 && !IsUserPrompt(_history[start])) start--;
+            return _history.GetRange(start, _history.Count - start);
         }
 
-        public void Add(ChatContent c) { if (c != null) _history.Add(c); }
+        // A real user message: role "user", has text, and is NOT a tool-response turn.
+        private static bool IsUserPrompt(ChatContent c)
+        {
+            if (c.Role != "user") return false;
+            bool hasText = false;
+            foreach (var p in c.Parts)
+            {
+                if (p.Kind == PartKind.FunctionResponse) return false;
+                if (p.Kind == PartKind.Text) hasText = true;
+            }
+            return hasText;
+        }
+
+        public void Add(ChatContent c)
+        {
+            if (c == null) return;
+            // Keep only the most recent screenshot in context: when a new turn carries an
+            // image, drop image parts from all earlier turns (huge payload + the agent only
+            // ever acts on the latest screenshot anyway).
+            bool hasImage = c.Parts.Exists(p => p.Kind == PartKind.Image);
+            if (hasImage)
+                foreach (var prev in _history)
+                    prev.Parts.RemoveAll(p => p.Kind == PartKind.Image);
+            _history.Add(c);
+        }
         public void Clear() => _history.Clear();
 
         public int RequestCount
@@ -105,16 +133,22 @@ namespace Claudio.Memory
                 switch (p.Kind)
                 {
                     case PartKind.Text:
-                        parts.Add(new JObject().Set("k", "text").Set("text", p.Text ?? "")); break;
+                        parts.Add(WithSig(new JObject().Set("k", "text").Set("text", p.Text ?? ""), p)); break;
                     case PartKind.Image:
                         parts.Add(new JObject().Set("k", "text").Set("text", "[screenshot]")); break;
                     case PartKind.FunctionCall:
-                        parts.Add(new JObject().Set("k", "call").Set("name", p.FunctionName).Set("args", p.FunctionArgs ?? new JObject())); break;
+                        parts.Add(WithSig(new JObject().Set("k", "call").Set("name", p.FunctionName).Set("args", p.FunctionArgs ?? new JObject()), p)); break;
                     case PartKind.FunctionResponse:
                         parts.Add(new JObject().Set("k", "resp").Set("name", p.FunctionName).Set("response", p.FunctionResponse ?? new JObject())); break;
                 }
             }
             return new JObject().Set("role", c.Role).Set("parts", parts);
+        }
+
+        private static JObject WithSig(JObject o, ChatPart p)
+        {
+            if (!string.IsNullOrEmpty(p.ThoughtSignature)) o.Set("sig", p.ThoughtSignature);
+            return o;
         }
 
         private static ChatContent DeserializeTurn(JNode n)
@@ -126,8 +160,18 @@ namespace Claudio.Memory
                 var p = parts[i];
                 switch (p["k"].AsString(""))
                 {
-                    case "text": c.Add(ChatPart.MakeText(p["text"].AsString(""))); break;
-                    case "call": c.Add(ChatPart.MakeFunctionCall(p["name"].AsString(""), p["args"] as JObject ?? new JObject())); break;
+                    case "text":
+                    {
+                        var cp = ChatPart.MakeText(p["text"].AsString(""));
+                        cp.ThoughtSignature = p["sig"].AsString(null);
+                        c.Add(cp); break;
+                    }
+                    case "call":
+                    {
+                        var cp = ChatPart.MakeFunctionCall(p["name"].AsString(""), p["args"] as JObject ?? new JObject());
+                        cp.ThoughtSignature = p["sig"].AsString(null);
+                        c.Add(cp); break;
+                    }
                     case "resp": c.Add(ChatPart.MakeFunctionResponse(p["name"].AsString(""), p["response"] as JObject ?? new JObject())); break;
                 }
             }

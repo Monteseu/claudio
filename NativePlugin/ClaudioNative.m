@@ -20,6 +20,69 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
 #import <Carbon/Carbon.h>   // virtual key codes (kVK_*)
+#import <objc/runtime.h>
+
+#pragma mark - Drag when unfocused
+
+// Make the Unity window accept the first mouse click even when the app isn't focused,
+// so the pet can be dragged in a single gesture (no focus-click first). Done by forcing
+// acceptsFirstMouse: -> YES on the content view's class.
+static BOOL Claudio_AcceptsFirstMouseIMP(id self, SEL _cmd, NSEvent *event) { return YES; }
+
+// Native window dragging: a local mouse monitor moves the window itself, so it works
+// whether or not the app is focused and doesn't depend on Unity processing input. Gated by
+// g_dragEnabled (Unity turns it off while a UI panel is open so the panel stays interactive).
+static id g_dragMonitor = nil;
+static NSWindow *g_dragWindow = nil;
+static NSPoint g_dragStartMouse;
+static NSPoint g_dragStartOrigin;
+static BOOL g_potentialDrag = NO;
+static BOOL g_dragging = NO;
+static BOOL g_dragEnabled = YES;
+
+void Claudio_SetWindowDragEnabled(bool enabled) { g_dragEnabled = enabled ? YES : NO; }
+
+void Claudio_EnableDragWhenUnfocused(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        // Accept the first click on an unfocused window (Unity uses subviews, so swizzle the base class).
+        Class cls = [NSView class];
+        SEL sel = @selector(acceptsFirstMouse:);
+        Method m = class_getInstanceMethod(cls, sel);
+        if (m) method_setImplementation(m, (IMP)Claudio_AcceptsFirstMouseIMP);
+        else class_addMethod(cls, sel, (IMP)Claudio_AcceptsFirstMouseIMP, "c@:@");
+
+        if (g_dragMonitor) return;
+        NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp;
+        g_dragMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *e) {
+            switch (e.type) {
+                case NSEventTypeLeftMouseDown:
+                    g_dragWindow = (g_dragEnabled ? e.window : nil);
+                    if (g_dragWindow) {
+                        g_dragStartMouse = [NSEvent mouseLocation];
+                        g_dragStartOrigin = g_dragWindow.frame.origin;
+                        g_potentialDrag = YES;
+                        g_dragging = NO;
+                    }
+                    break;
+                case NSEventTypeLeftMouseDragged:
+                    if (g_potentialDrag && g_dragWindow) {
+                        NSPoint cur = [NSEvent mouseLocation];
+                        CGFloat dx = cur.x - g_dragStartMouse.x;
+                        CGFloat dy = cur.y - g_dragStartMouse.y;
+                        if (!g_dragging && (dx * dx + dy * dy) > 16.0) g_dragging = YES; // ~4px threshold
+                        if (g_dragging)
+                            [g_dragWindow setFrameOrigin:NSMakePoint(g_dragStartOrigin.x + dx, g_dragStartOrigin.y + dy)];
+                    }
+                    break;
+                case NSEventTypeLeftMouseUp:
+                    g_potentialDrag = NO; g_dragging = NO; g_dragWindow = nil;
+                    break;
+                default: break;
+            }
+            return e; // never consume — taps still reach Unity for the prompt/UI
+        }];
+    });
+}
 
 #pragma mark - Permissions
 
@@ -122,6 +185,54 @@ unsigned char *Claudio_CaptureDisplay(int displayIndex, int *outLen,
     return buf;
 }
 
+// Capture a single window by its id (kCGWindowNumber), even if it's on another Space
+// or display. Returns PNG bytes; outScale = px/point; outOrigin* = window's global point origin.
+unsigned char *Claudio_CaptureWindow(long windowId, int *outLen, int *outWidthPx, int *outHeightPx,
+                                     float *outScale, double *outOriginX, double *outOriginY) {
+    if (outLen) *outLen = 0;
+    CGWindowID wid = (CGWindowID)windowId;
+
+    CGRect bounds = CGRectZero;
+    CFArrayRef info = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, wid);
+    if (info) {
+        if (CFArrayGetCount(info) > 0) {
+            NSDictionary *d = (__bridge NSDictionary *)CFArrayGetValueAtIndex(info, 0);
+            NSDictionary *b = d[(__bridge id)kCGWindowBounds];
+            if (b) CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)b, &bounds);
+        }
+        CFRelease(info);
+    }
+
+    CGImageRef image = CGWindowListCreateImage(CGRectNull, kCGWindowListOptionIncludingWindow,
+                                               wid, kCGWindowImageBoundsIgnoreFraming);
+    if (!image) return NULL;
+
+    size_t wpx = CGImageGetWidth(image);
+    size_t hpx = CGImageGetHeight(image);
+    float scale = (bounds.size.width > 0) ? (float)((double)wpx / bounds.size.width) : 1.0f;
+    if (outWidthPx) *outWidthPx = (int)wpx;
+    if (outHeightPx) *outHeightPx = (int)hpx;
+    if (outScale) *outScale = scale;
+    if (outOriginX) *outOriginX = bounds.origin.x;
+    if (outOriginY) *outOriginY = bounds.origin.y;
+
+    CFMutableDataRef data = CFDataCreateMutable(NULL, 0);
+    CGImageDestinationRef dest = CGImageDestinationCreateWithData(data, CFSTR("public.png"), 1, NULL);
+    if (!dest) { CGImageRelease(image); CFRelease(data); return NULL; }
+    CGImageDestinationAddImage(dest, image, NULL);
+    bool ok = CGImageDestinationFinalize(dest);
+    CFRelease(dest);
+    CGImageRelease(image);
+    if (!ok) { CFRelease(data); return NULL; }
+
+    CFIndex len = CFDataGetLength(data);
+    unsigned char *buf = (unsigned char *)malloc((size_t)len);
+    CFDataGetBytes(data, CFRangeMake(0, len), buf);
+    CFRelease(data);
+    if (outLen) *outLen = (int)len;
+    return buf;
+}
+
 #pragma mark - Mouse
 
 static void Claudio_PostMouse(CGEventType type, CGPoint pt, CGMouseButton button, int clickState) {
@@ -167,9 +278,11 @@ void Claudio_MouseDrag(double x1, double y1, double x2, double y2, int button) {
     Claudio_PostMouse(upT, c, b, 1);
 }
 
+// dx/dy are in scroll "lines" (wheel notches); positive dy scrolls UP. Line units are
+// what physical wheels emit and are handled more reliably by apps than pixel units.
 void Claudio_Scroll(double x, double y, int dx, int dy) {
     Claudio_MouseMove(x, y);
-    CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, dy, dx);
+    CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 2, dy, dx);
     CGEventPost(kCGHIDEventTap, ev);
     CFRelease(ev);
 }
@@ -324,7 +437,14 @@ bool Claudio_SetWindowBounds(long pid, int windowIndex, double x, double y, doub
 bool Claudio_FocusApp(long pid) {
     NSRunningApplication *appRef = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
     if (!appRef) return false;
-    return [appRef activateWithOptions:NSApplicationActivateAllWindows];
+    return [appRef activateWithOptions:NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps];
+}
+
+// Gracefully quit an application by pid (sends the standard Quit request).
+bool Claudio_QuitApp(long pid) {
+    NSRunningApplication *appRef = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
+    if (!appRef) return false;
+    return [appRef terminate];
 }
 
 #pragma mark - Menu bar item + global hotkey (poll model)

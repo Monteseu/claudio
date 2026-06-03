@@ -18,10 +18,16 @@ namespace Claudio.Gemini
         public string apiKey = "";
         public string model = "gemini-3.5-flash";
         public string endpoint = "https://generativelanguage.googleapis.com/v1beta";
+        public string systemPrompt = ""; // editable persona; empty = use built-in default
         public float temperature = 0.7f;
-        public int maxToolIterations = 15;
+        public int maxToolIterations = 50;
         public int screenshotMaxEdge = 1568;   // downscale long edge before sending
         public int requestTimeoutSeconds = 120;
+
+        // Raw MCP server definitions (Claude-Desktop-style). Kept as a JSON object so we can
+        // round-trip it untouched; parsed by McpManager. Example:
+        //   "mcpServers": { "slack": { "command": "/abs/npx", "args": [...], "env": {...} } }
+        [System.NonSerialized] public Claudio.Json.JObject mcpServers;
 
         public bool HasApiKey => !string.IsNullOrWhiteSpace(apiKey);
 
@@ -50,10 +56,12 @@ namespace Claudio.Gemini
                 cfg.apiKey = n["apiKey"].AsString(cfg.apiKey);
                 cfg.model = n["model"].AsString(cfg.model);
                 cfg.endpoint = n["endpoint"].AsString(cfg.endpoint);
+                cfg.systemPrompt = n["systemPrompt"].AsString(cfg.systemPrompt);
                 cfg.temperature = (float)n["temperature"].AsDouble(cfg.temperature);
                 cfg.maxToolIterations = n["maxToolIterations"].AsInt(cfg.maxToolIterations);
                 cfg.screenshotMaxEdge = n["screenshotMaxEdge"].AsInt(cfg.screenshotMaxEdge);
                 cfg.requestTimeoutSeconds = n["requestTimeoutSeconds"].AsInt(cfg.requestTimeoutSeconds);
+                cfg.mcpServers = n["mcpServers"] as JObject;
             }
             else
             {
@@ -67,23 +75,34 @@ namespace Claudio.Gemini
             return cfg;
         }
 
-        private static void WriteTemplate()
+        /// <summary>Persist the current values to ConfigPath, creating/overwriting the file.</summary>
+        public void Save()
         {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath));
+                var o = new JObject()
+                    .Set("apiKey", apiKey)
+                    .Set("model", model)
+                    .Set("endpoint", endpoint)
+                    .Set("systemPrompt", systemPrompt)
+                    .Set("temperature", temperature)
+                    .Set("maxToolIterations", maxToolIterations)
+                    .Set("screenshotMaxEdge", screenshotMaxEdge)
+                    .Set("requestTimeoutSeconds", requestTimeoutSeconds);
+                if (mcpServers != null) o.Set("mcpServers", mcpServers); // round-trip untouched
+                File.WriteAllText(ConfigPath, o.ToJson(true));
+            }
+            catch (Exception e) { Debug.LogWarning($"[Claudio] config save failed: {e.Message}"); }
+        }
+
+        private static void WriteTemplate()
+        {
+            try
+            {
                 if (!File.Exists(ConfigPath))
                 {
-                    var t = new GeminiConfig();
-                    var o = new JObject()
-                        .Set("apiKey", t.apiKey)
-                        .Set("model", t.model)
-                        .Set("endpoint", t.endpoint)
-                        .Set("temperature", t.temperature)
-                        .Set("maxToolIterations", t.maxToolIterations)
-                        .Set("screenshotMaxEdge", t.screenshotMaxEdge)
-                        .Set("requestTimeoutSeconds", t.requestTimeoutSeconds);
-                    File.WriteAllText(ConfigPath, o.ToJson(true));
+                    new GeminiConfig().Save();
                     Debug.LogWarning($"[Claudio] Wrote config template. Add your Gemini API key at: {ConfigPath}");
                 }
             }

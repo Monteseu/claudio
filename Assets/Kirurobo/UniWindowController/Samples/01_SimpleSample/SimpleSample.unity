@@ -224,6 +224,22 @@ PrefabInstance:
     serializedVersion: 3
     m_TransformParent: {fileID: 0}
     m_Modifications:
+    - target: {fileID: 9167954367597434766, guid: d7dcf50428b152040847878685fe0746, type: 3}
+      propertyPath: m_SizeDelta.x
+      value: 0.0000019073486
+      objectReference: {fileID: 0}
+    - target: {fileID: 9167954367597434766, guid: d7dcf50428b152040847878685fe0746, type: 3}
+      propertyPath: m_SizeDelta.y
+      value: 0.0000035762787
+      objectReference: {fileID: 0}
+    - target: {fileID: 9167954367597434766, guid: d7dcf50428b152040847878685fe0746, type: 3}
+      propertyPath: m_AnchoredPosition.x
+      value: 0.0000009536743
+      objectReference: {fileID: 0}
+    - target: {fileID: 9167954367597434766, guid: d7dcf50428b152040847878685fe0746, type: 3}
+      propertyPath: m_AnchoredPosition.y
+      value: -0.0000017881393
+      objectReference: {fileID: 0}
     - target: {fileID: 9167954367673589911, guid: d7dcf50428b152040847878685fe0746, type: 3}
       propertyPath: m_Name
       value: DragMoveCanvas
@@ -410,15 +426,15 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 5853747043249814253, guid: c263428ded2c80b44aa0c098c12abdca, type: 3}
       propertyPath: m_LocalScale.x
-      value: 0.5463223
+      value: 0.35
       objectReference: {fileID: 0}
     - target: {fileID: 5853747043249814253, guid: c263428ded2c80b44aa0c098c12abdca, type: 3}
       propertyPath: m_LocalScale.y
-      value: 0.5463223
+      value: 0.35
       objectReference: {fileID: 0}
     - target: {fileID: 5853747043249814253, guid: c263428ded2c80b44aa0c098c12abdca, type: 3}
       propertyPath: m_LocalScale.z
-      value: 0.5463223
+      value: 0.35
       objectReference: {fileID: 0}
     - target: {fileID: 5853747043249814253, guid: c263428ded2c80b44aa0c098c12abdca, type: 3}
       propertyPath: m_LocalPosition.x
@@ -490,6 +506,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 299d0f14a9fbd499cb03f3b3ee547f80, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
+  captureDisplayIndex: 0
 --- !u!1001 &1158200202
 PrefabInstance:
   m_ObjectHideFlags: 0
@@ -559,8 +576,20 @@ PrefabInstance:
       value: 1
       objectReference: {fileID: 0}
     - target: {fileID: 2416199871598626845, guid: e893aefd93740714b999573b02916984, type: 3}
+      propertyPath: forceWindowed
+      value: 1
+      objectReference: {fileID: 0}
+    - target: {fileID: 2416199871598626845, guid: e893aefd93740714b999573b02916984, type: 3}
       propertyPath: _isTransparent
       value: 1
+      objectReference: {fileID: 0}
+    - target: {fileID: 2416199871598626845, guid: e893aefd93740714b999573b02916984, type: 3}
+      propertyPath: _allowDropFiles
+      value: 0
+      objectReference: {fileID: 0}
+    - target: {fileID: 2416199871598626845, guid: e893aefd93740714b999573b02916984, type: 3}
+      propertyPath: _shouldFitMonitor
+      value: 0
       objectReference: {fileID: 0}
     - target: {fileID: 2416199871598626845, guid: e893aefd93740714b999573b02916984, type: 3}
       propertyPath: _isFreePositioningEnabled

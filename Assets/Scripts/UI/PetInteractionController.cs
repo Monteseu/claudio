@@ -27,12 +27,15 @@ namespace Claudio.UI
         public Action OnDoubleClick;
         public Action OnRightClick;
 
+        /// <summary>When this returns true at press time, the click is not treated as a pet tap
+        /// (e.g. while a context menu is open and consuming the click itself).</summary>
+        public Func<bool> BlockTaps;
+
         private bool _down;
+        private bool _blockedGesture;
         private Vector2 _downPos;
         private float _downTime;
         private bool _moved;
-
-        private int _pendingTaps;
         private float _lastTapTime;
 
         private void Awake() { if (cam == null) cam = Camera.main; }
@@ -46,6 +49,7 @@ namespace Claudio.UI
             if (mouse.leftButton.wasPressedThisFrame)
             {
                 _down = true; _downPos = pos; _downTime = Time.unscaledTime; _moved = false;
+                _blockedGesture = BlockTaps != null && BlockTaps();
             }
             if (_down && (pos - _downPos).magnitude > dragThresholdPx) _moved = true;
 
@@ -53,26 +57,20 @@ namespace Claudio.UI
             {
                 _down = false;
                 float dur = Time.unscaledTime - _downTime;
-                if (!_moved && dur <= tapMaxDuration && IsOverPet(pos))
+                if (!_blockedGesture && !_moved && dur <= tapMaxDuration && IsOverPet(pos))
                 {
-                    if (Time.unscaledTime - _lastTapTime <= doubleClickWindow)
+                    float now = Time.unscaledTime;
+                    if (now - _lastTapTime <= doubleClickWindow)
                     {
-                        _pendingTaps = 0;
-                        OnDoubleClick?.Invoke();
+                        _lastTapTime = 0f;
+                        OnDoubleClick?.Invoke();   // double-click → abort
                     }
                     else
                     {
-                        _pendingTaps = 1;
-                        _lastTapTime = Time.unscaledTime;
+                        _lastTapTime = now;
+                        OnTap?.Invoke();           // fire immediately — no waiting on the double-click window
                     }
                 }
-            }
-
-            // Resolve a single tap once the double-click window passes.
-            if (_pendingTaps == 1 && Time.unscaledTime - _lastTapTime > doubleClickWindow)
-            {
-                _pendingTaps = 0;
-                OnTap?.Invoke();
             }
 
             if (mouse.rightButton.wasPressedThisFrame && IsOverPet(pos))

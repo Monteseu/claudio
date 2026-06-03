@@ -20,7 +20,9 @@ namespace Claudio.UI
         private Text _label;
         private string _text = "";
         private bool _active;
-        private const string Placeholder = "Ask me to do something…";
+        private bool _secret;
+        private string _placeholder = DefaultPlaceholder;
+        private const string DefaultPlaceholder = "Ask me to do something…";
 
         public bool IsActive => _active;
 
@@ -28,18 +30,26 @@ namespace Claudio.UI
         {
             var panel = UiFactory.Panel("InputBubble", canvas, new Color(0.12f, 0.13f, 0.18f, 0.95f), new Vector2(320, 56));
             Root = (RectTransform)panel.transform;
-            _label = UiFactory.Label("Text", panel.transform, font, 16, Color.white, TextAnchor.MiddleLeft);
+            _label = UiFactory.Label("Text", panel.transform, font, 20, Color.white, TextAnchor.MiddleLeft);
             panel.SetActive(false);
         }
 
-        public void Show()
+        public void Show(string placeholder = null, bool secret = false)
         {
             _active = true;
             _text = "";
+            _secret = secret;
+            _placeholder = string.IsNullOrEmpty(placeholder) ? DefaultPlaceholder : placeholder;
             if (Root != null) Root.gameObject.SetActive(true);
             var kb = Keyboard.current;
             if (kb != null) { kb.onTextInput -= OnChar; kb.onTextInput += OnChar; }
             Render();
+        }
+
+        public void Toggle()
+        {
+            if (_active) { Hide(); OnCancel?.Invoke(); }
+            else Show();
         }
 
         public void Hide()
@@ -53,19 +63,28 @@ namespace Claudio.UI
         private void OnChar(char c)
         {
             if (!_active) return;
+            var kb = Keyboard.current;
+            if (kb != null && CmdOrCtrlHeld(kb)) return; // ignore shortcut chars (e.g. the 'v' from Cmd+V)
             if (c < ' ') return;          // ignore control chars (handled via key checks)
             if (c == 127) return;          // delete
             _text += c;
             Render();
         }
 
+        private static bool CmdOrCtrlHeld(Keyboard kb)
+            => kb.leftCommandKey.isPressed || kb.rightCommandKey.isPressed
+            || kb.leftCtrlKey.isPressed || kb.rightCtrlKey.isPressed;
+
         private void Render()
         {
             if (_label == null) return;
             if (string.IsNullOrEmpty(_text))
-                _label.text = $"<color=#888>{Placeholder}</color>";
+                _label.text = $"<color=#888>{_placeholder}</color>";
             else
-                _label.text = _text + "<color=#9ad>|</color>";
+            {
+                string shown = _secret ? new string('•', _text.Length) : _text;
+                _label.text = shown + "<color=#9ad>|</color>";
+            }
         }
 
         private void Update()
@@ -73,6 +92,16 @@ namespace Claudio.UI
             if (!_active) return;
             var kb = Keyboard.current;
             if (kb == null) return;
+
+            // Paste (Cmd+V / Ctrl+V): the OS doesn't deliver clipboard text to our custom
+            // field, so read it from the system clipboard ourselves.
+            if (CmdOrCtrlHeld(kb) && kb.vKey.wasPressedThisFrame)
+            {
+                string clip = GUIUtility.systemCopyBuffer ?? "";
+                _text += clip.Replace("\r", " ").Replace("\n", " ").Trim();
+                Render();
+                return;
+            }
 
             if (kb.backspaceKey.wasPressedThisFrame && _text.Length > 0)
             {

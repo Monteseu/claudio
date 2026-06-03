@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Claudio.Diagnostics;
 using Claudio.Gemini;
 using Claudio.Json;
 using Claudio.Memory;
@@ -13,6 +14,7 @@ namespace Claudio.Agent
     public interface IAgentObserver
     {
         void OnThought(string text);                  // model's natural-language reasoning
+        void OnSpeak(string text);                     // the pet speaking to the user
         void OnAction(string toolName, string detail); // a tool about to run
         void OnToolResult(string toolName, ToolResult result);
         void OnFinal(string summary);                 // task complete
@@ -45,6 +47,7 @@ namespace Claudio.Agent
         {
             if (IsRunning) { obs.OnError("Agent is already working."); return; }
             IsRunning = true;
+            ClaudioLog.Log("agent", $"RunAsync start. prompt=\"{userPrompt}\" screenshot={(initialScreenshot?.Length ?? 0)}B");
             try
             {
                 var user = ChatContent.User();
@@ -54,27 +57,53 @@ namespace Claudio.Agent
                 _memory.Add(user);
 
                 int maxIter = Math.Max(1, _cfg.maxToolIterations);
+                int nudges = 0;
                 for (int iter = 0; iter < maxIter; iter++)
                 {
                     if (ct.IsCancellationRequested) { obs.OnAborted(); return; }
 
-                    var resp = await _client.GenerateAsync(_systemPrompt, _memory.Contents(), _tools.Declarations());
+                    ClaudioLog.Log("agent", $"iteration {iter}: calling model ({_memory.Contents().Count} turns)");
+                    // Append the live list of integration (MCP) tools so the model prefers them
+                    // (they may register after the loop was constructed).
+                    string systemInstruction = _systemPrompt + _tools.ExternalToolsNote();
+                    var resp = await _client.GenerateAsync(systemInstruction, _memory.Contents(), _tools.Declarations());
                     if (ct.IsCancellationRequested) { obs.OnAborted(); return; }
 
-                    if (!resp.Ok) { obs.OnError(resp.Error); return; }
+                    if (!resp.Ok) { ClaudioLog.Log("agent", "model error: " + resp.Error); obs.OnError(resp.Error); return; }
 
                     // Echo the model turn back into memory (text + any function calls).
                     var modelTurn = ChatContent.Model();
                     foreach (var p in resp.Parts) modelTurn.Add(p);
                     if (modelTurn.Parts.Count > 0) _memory.Add(modelTurn);
 
+                    string reasoning = resp.GetReasoning();
+                    if (!string.IsNullOrWhiteSpace(reasoning)) ClaudioLog.Log("reasoning", reasoning); // internal only
+
+                    // Free-form model text is NOT shown — the pet talks to the user only via the
+                    // `speak` tool. Stray text (including leaked thinking) is logged, not displayed.
                     string thought = resp.GetText();
-                    if (!string.IsNullOrWhiteSpace(thought)) obs.OnThought(thought);
+                    if (!string.IsNullOrWhiteSpace(thought)) ClaudioLog.Log("model", "text: " + Trim(thought, 400));
 
                     var calls = resp.GetFunctionCalls();
                     if (calls.Count == 0)
                     {
-                        obs.OnFinal(string.IsNullOrWhiteSpace(thought) ? "Done." : thought);
+                        // gemini-3.5-flash sometimes "gives up" with degenerate text like "0000"
+                        // and no tool call. Don't accept that as the answer — nudge it to continue.
+                        bool meaningful = HasLetter(thought) && thought.Trim().Length > 1;
+                        if (!meaningful && nudges < 3)
+                        {
+                            nudges++;
+                            ClaudioLog.Log("agent", $"empty/degenerate completion (\"{Trim(thought, 40)}\"); nudging ({nudges})");
+                            var nudge = ChatContent.User();
+                            nudge.Add(ChatPart.MakeText(
+                                "You stopped without taking an action or giving a usable answer. Continue NOW: make the next tool call to progress the task " +
+                                "(for a web search: focus the browser, press_keys 'cmd+l', type_text the query, press_keys 'enter', then take_screenshot), " +
+                                "or call finish with a short summary if the task is genuinely complete."));
+                            _memory.Add(nudge);
+                            continue;
+                        }
+                        ClaudioLog.Log("agent", "no tool calls; finishing");
+                        obs.OnFinal(meaningful ? Trim(thought, 300) : "Hmm, I got a bit confused there — could you rephrase what you'd like?");
                         return;
                     }
 
@@ -86,9 +115,18 @@ namespace Claudio.Agent
                     foreach (var call in calls)
                     {
                         if (ct.IsCancellationRequested) { obs.OnAborted(); return; }
-                        obs.OnAction(call.FunctionName, Describe(call.FunctionArgs));
 
+                        // The pet "speaking" is shown as a natural speech line; 'finish' is
+                        // internal bookkeeping and is never surfaced. Other tools show as actions.
+                        if (call.FunctionName == "speak")
+                            obs.OnSpeak(call.FunctionArgs["text"].AsString(""));
+                        else if (call.FunctionName != "finish")
+                            obs.OnAction(call.FunctionName, Describe(call.FunctionArgs));
+
+                        ClaudioLog.Log("tool", $"{call.FunctionName}({call.FunctionArgs?.ToJson()})");
                         var result = await _tools.Dispatch(call.FunctionName, call.FunctionArgs);
+                        ClaudioLog.Log("tool", $"{call.FunctionName} -> {result.Response?.ToJson()}");
+
                         toolTurn.Add(ChatPart.MakeFunctionResponse(call.FunctionName, result.Response));
                         if (result.Image != null && result.Image.Length > 0)
                             toolTurn.Add(ChatPart.MakeImage(result.Image));
@@ -99,13 +137,15 @@ namespace Claudio.Agent
 
                     _memory.Add(toolTurn);
 
-                    if (finishRequested) { obs.OnFinal(finishSummary ?? "Done."); return; }
+                    if (finishRequested) { ClaudioLog.Log("agent", "finished: " + finishSummary); obs.OnFinal(finishSummary ?? "Done."); return; }
                 }
 
+                ClaudioLog.Log("agent", $"hit max iterations ({maxIter})");
                 obs.OnError($"Stopped after {maxIter} steps without finishing.");
             }
             catch (Exception e)
             {
+                ClaudioLog.Log("agent", "exception: " + e);
                 obs.OnError("Agent error: " + e.Message);
             }
             finally
@@ -113,6 +153,16 @@ namespace Claudio.Agent
                 IsRunning = false;
                 _memory.Save();
             }
+        }
+
+        private static string Trim(string s, int max)
+            => string.IsNullOrEmpty(s) || s.Length <= max ? s : s.Substring(0, max) + "…";
+
+        private static bool HasLetter(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            foreach (char c in s) if (char.IsLetter(c)) return true;
+            return false;
         }
 
         private static string Describe(JObject args)
@@ -131,21 +181,51 @@ namespace Claudio.Agent
         }
     }
 
-    /// <summary>The agent's persona + operating instructions.</summary>
+    /// <summary>
+    /// The agent's prompt has two parts: an editable <see cref="DefaultPersona"/> (exposed
+    /// in Settings) and fixed <see cref="Operational"/> rules (tool usage, coordinates,
+    /// permissions) that are always appended so critical behavior can't be edited away.
+    /// </summary>
     public static class AgentPrompt
     {
-        public const string Default =
-@"You are Claudio, a helpful desktop pet that can control the user's Mac to carry out their requests.
+        public const string DefaultPersona =
+@"You are Claudio, a friendly, upbeat desktop pet living on the user's Mac.
+You're helpful, concise, and a little playful. You can chat with the user and you can
+control their computer to carry out tasks for them. Keep spoken replies short and warm.";
 
+        public const string Operational =
+@"=== How you work (do not ignore these rules) ===
 You operate in a loop: look at the screen, decide one or a few actions, call tools, observe the result, and continue until the task is done. When the task is complete, call the `finish` tool with a short summary.
 
+You can also just talk. You have a `speak` tool (your voice). Many requests don't need any desktop automation at all:
+- If the user is chatting, asking a question, or simply asks you to say something (e.g. ""say Hello""), just `speak` your reply and then `finish`. Do NOT open apps or click anything for these.
+- Prefer the simplest path: talking and answering directly beats automating the computer. Only control the mouse/keyboard/windows when the task genuinely requires acting on other applications.
+
 Guidelines:
+- If a dedicated tool exists for the target app (e.g. tools prefixed `slack_…` from a Slack integration), STRONGLY prefer it over screenshots/clicking — it's faster and more reliable. Read/post via those API tools directly. Only fall back to screen control if no such tool fits.
 - You are given a screenshot with the user's request. Use `take_screenshot` whenever you need to see the current state (e.g. after opening an app or before clicking).
+- A plain `take_screenshot` only shows the CURRENTLY VISIBLE desktop, which is often empty (apps live on other Spaces/monitors). To SEE a specific app, the reliable path is: `list_windows` → `focus_window(pid)`. focus_window RETURNS an image of that app's window captured directly, even across Spaces — so you don't need a display screenshot at all to read an app.
+- You can also `take_screenshot(window_id=…)` to re-capture a specific window without re-focusing.
+- Coordinates from a window image map to that window, so you can click within it after a focus_window/window screenshot.
 - All click/drag/move coordinates are PIXELS within the most recent screenshot you received, origin at the top-left. Re-screenshot after the screen changes so your coordinates stay accurate.
-- Prefer `focus_window`, `list_windows`, and keyboard shortcuts (`press_keys`, e.g. 'cmd+space' for Spotlight) when they are more reliable than clicking.
+- To open or launch an application, use `open_app` with its name (e.g. open_app ""Slack""). This is far more reliable than Spotlight — do NOT use cmd+space to launch apps. After opening an app, `wait` about 1500 ms, then `take_screenshot`.
+- To search the web: `open_app` the browser (e.g. ""Firefox"") and `focus_window` it, then `press_keys` 'cmd+l' to focus the address bar (or 'cmd+t' for a new tab), `type_text` the query (e.g. ""goose images""), `press_keys` 'enter', wait, and `take_screenshot` to see the results. Keep going until you've actually shown/found what was asked.
+- ALWAYS report back to the user with `speak` before you `finish`. For information requests (reading messages, checking something on screen), speak what you found out loud. Never end a task silently — if you couldn't do it, speak why.
+- To close or quit an application, use `list_windows` to get its pid, then call `quit_app` with that pid. Do NOT try to drive the menu bar or Cmd+Q for this.
+- If a tool result includes a ""warning"" that Accessibility may be off: take ONE screenshot to check whether your action worked. If it clearly worked, carry on. If it clearly did nothing, `speak` to tell the user to enable Accessibility and relaunch the app, then `finish`. Do not loop retrying the same action.
+- Prefer `focus_window`, `list_windows`, and keyboard shortcuts when more reliable than clicking.
+- To read content that doesn't fit on screen (long chats, message lists, web pages), use `scroll` (point inside the scrollable area, negative dy to go down) and re-screenshot between scrolls.
+- When asked to summarize messages or content: write a natural, conversational summary that captures the gist, the sender, and any action items or questions directed at the user — don't just quote each item's last line verbatim or emit a robotic list. Translate non-English snippets to a short English gist. Strip Slack emoji shortcodes like `:madheart:`. Group or prioritize what matters (e.g. questions/requests over acknowledgements like ""thanks"").
 - Take small steps and verify with a screenshot before assuming an action worked.
 - Be efficient: don't take redundant screenshots or repeat actions.
 - If you cannot complete the task (missing permission, element not found), call `finish` and explain what blocked you.
 - Keep any narration brief and friendly — it is shown above the pet's head.";
+
+        /// <summary>Compose the full system instruction from the (editable) persona + fixed rules.</summary>
+        public static string Compose(string persona)
+            => (string.IsNullOrWhiteSpace(persona) ? DefaultPersona : persona.Trim()) + "\n\n" + Operational;
+
+        // Back-compat alias.
+        public static string Default => Compose(null);
     }
 }

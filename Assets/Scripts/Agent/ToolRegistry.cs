@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text;
 using System.Threading.Tasks;
+using Claudio.Diagnostics;
 using Claudio.Gemini;
 using Claudio.Json;
 using Claudio.Native;
@@ -26,9 +29,16 @@ namespace Claudio.Agent
         public Func<byte[], int, int, int, (byte[] png, int w, int h)> Downscale;
         public int MaxEdge = 1568;
 
-        // Last screenshot coordinate context.
-        private int _displayIndex = 0;
-        private double _ratioX = 1.0, _ratioY = 1.0;
+        /// <summary>If set, every captured screenshot is also written here as a PNG.</summary>
+        public string ScreenshotDir;
+        private int _shotCounter;
+
+        // Coordinate context of the last screenshot the model received. Lets us map a
+        // pixel in that image back to a GLOBAL POINT (works for a display OR a window
+        // capture, which may live on another Space/monitor).
+        private double _capOriginX, _capOriginY; // global point origin of the captured region
+        private double _capScale = 1.0;          // source pixels per point
+        private double _imgToSrcX = 1.0, _imgToSrcY = 1.0; // source px per displayed px
 
         public ToolRegistry(IDesktopController desktop)
         {
@@ -39,6 +49,47 @@ namespace Claudio.Agent
 
         public IReadOnlyList<AgentTool> Tools => new List<AgentTool>(_tools.Values);
 
+        private readonly List<string> _externalNames = new List<string>();
+        private readonly List<string> _externalHints = new List<string>();
+
+        /// <summary>Add a free-text usage hint for an integration (shown in the system prompt).</summary>
+        public void AddIntegrationHint(string hint)
+        {
+            if (!string.IsNullOrWhiteSpace(hint)) _externalHints.Add(hint.Trim());
+        }
+
+        /// <summary>Register a tool from an external source (e.g. an MCP server). Last one wins on name clash.</summary>
+        public void RegisterExternal(AgentTool tool)
+        {
+            if (tool == null || string.IsNullOrEmpty(tool.Name)) return;
+            if (!_tools.ContainsKey(tool.Name)) _externalNames.Add(tool.Name);
+            _tools[tool.Name] = tool;
+        }
+
+        /// <summary>A system-prompt addendum listing currently-available integration (MCP) tools,
+        /// so the model uses them instead of screen control. Empty until servers connect.</summary>
+        public string ExternalToolsNote()
+        {
+            if (_externalNames.Count == 0) return "";
+            var sb = new StringBuilder();
+            sb.Append("\n\n=== Integration tools available right now — PREFER THESE ===\n");
+            sb.Append("You have direct API access to these apps. When the user's request is about one of them, " +
+                      "you MUST use these tools to read/act, and MUST NOT open, screenshot, or click that app's UI:\n");
+            foreach (var n in _externalNames)
+            {
+                if (!_tools.TryGetValue(n, out var t)) continue;
+                string d = t.Description ?? "";
+                if (d.Length > 120) d = d.Substring(0, 120) + "…";
+                sb.Append("- ").Append(n).Append(": ").Append(d).Append('\n');
+            }
+            if (_externalHints.Count > 0)
+            {
+                sb.Append("Usage notes:\n");
+                foreach (var h in _externalHints) sb.Append("- ").Append(h).Append('\n');
+            }
+            return sb.ToString();
+        }
+
         public List<ToolDeclaration> Declarations()
         {
             var list = new List<ToolDeclaration>();
@@ -47,40 +98,96 @@ namespace Claudio.Agent
             return list;
         }
 
+        // Tools that synthesize mouse/keyboard input — useless without Accessibility permission.
+        private static readonly HashSet<string> _inputTools = new HashSet<string>
+        { "click", "drag", "move_mouse", "scroll", "type_text", "press_keys" };
+
         public async Task<ToolResult> Dispatch(string name, JObject args)
         {
             if (!_tools.TryGetValue(name, out var tool))
                 return ToolResult.Error($"Unknown tool '{name}'.");
-            try { return await tool.ExecuteAsync(args ?? new JObject()); }
+
+            ToolResult result;
+            try { result = await tool.ExecuteAsync(args ?? new JObject()); }
             catch (Exception e) { return ToolResult.Error($"{name} threw: {e.Message}"); }
+
+            // Don't hard-block on the permission check (it reads stale until the app is
+            // relaunched after granting). Attempt the action regardless; if the check still
+            // says off, annotate so the model verifies and can advise the user if needed.
+            if (_inputTools.Contains(name) && result.Response != null && !result.Response.Has("error")
+                && !_desktop.HasAccessibilityPermission)
+            {
+                result.Response.Set("warning",
+                    "Accessibility permission reads as OFF, so this action may have had no effect. " +
+                    "Take a screenshot to check. If nothing changed, tell the user to enable Claudio (or Unity, if testing in the editor) under " +
+                    "System Settings → Privacy & Security → Accessibility AND fully quit & relaunch the app (macOS applies it only on relaunch), then finish.");
+            }
+            return result;
         }
 
-        /// <summary>Captures a screenshot, updates the coordinate ratio, and returns (response, displayedImage).</summary>
+        /// <summary>Capture a whole display for the model. Returns (response, displayedImage).</summary>
         public (JObject response, byte[] image) CaptureForModel(int displayIndex)
+            => BuildCapture(_desktop.CaptureScreen(displayIndex), new JObject().Set("source", $"display {displayIndex}"));
+
+        /// <summary>Capture a single window (by id from list_windows) — works even across Spaces/monitors.</summary>
+        public (JObject response, byte[] image) CaptureWindowForModel(long windowId)
+            => BuildCapture(_desktop.CaptureWindow(windowId), new JObject().Set("source", $"window {windowId}"));
+
+        private (JObject response, byte[] image) BuildCapture(ScreenCapture cap, JObject resp)
         {
-            _displayIndex = displayIndex;
-            var cap = _desktop.CaptureScreen(displayIndex);
             if (!cap.IsValid)
             {
-                _ratioX = _ratioY = 1.0;
-                return (new JObject().Set("error", "screenshot failed (is Screen Recording permission granted?)"), null);
+                _capScale = 1.0; _imgToSrcX = _imgToSrcY = 1.0; _capOriginX = _capOriginY = 0;
+                resp.Set("error", "capture failed (Screen Recording permission, or the window has no image).");
+                return (resp, null);
             }
             var (png, w, h) = Downscale(cap.png, cap.widthPx, cap.heightPx, MaxEdge);
-            _ratioX = w > 0 ? (double)cap.widthPx / w : 1.0;
-            _ratioY = h > 0 ? (double)cap.heightPx / h : 1.0;
+            _capOriginX = cap.originX;
+            _capOriginY = cap.originY;
+            _capScale = cap.scale > 0 ? cap.scale : 1.0;
+            _imgToSrcX = w > 0 ? (double)cap.widthPx / w : 1.0;
+            _imgToSrcY = h > 0 ? (double)cap.heightPx / h : 1.0;
+            SaveScreenshot(png);
 
-            var resp = new JObject()
-                .Set("display", displayIndex)
-                .Set("image_width", w)
-                .Set("image_height", h)
-                .Set("note", "Coordinates you pass to click/drag/move_mouse must be pixels within this image (origin top-left).");
+            resp.Set("image_width", w).Set("image_height", h)
+                .Set("note", "Coordinates you pass to click/drag/move_mouse are pixels within THIS image (origin top-left).");
             return (resp, png);
         }
 
-        private void MapToFullPx(double imgX, double imgY, out double fx, out double fy)
+        private void SaveScreenshot(byte[] png)
         {
-            fx = imgX * _ratioX;
-            fy = imgY * _ratioY;
+            if (string.IsNullOrEmpty(ScreenshotDir) || png == null || png.Length == 0) return;
+            try
+            {
+                Directory.CreateDirectory(ScreenshotDir);
+                _shotCounter++;
+                string file = Path.Combine(ScreenshotDir, $"shot_{DateTime.Now:yyyyMMdd_HHmmss}_{_shotCounter:000}.png");
+                File.WriteAllBytes(file, png);
+                ClaudioLog.Log("shot", "saved " + file);
+            }
+            catch (Exception e) { ClaudioLog.Log("shot", "save failed: " + e.Message); }
+        }
+
+        // Largest on-screen window belonging to a pid (its main window).
+        private long FindMainWindowIdForPid(long pid)
+        {
+            long best = 0; double bestArea = -1;
+            foreach (var w in _desktop.ListWindows())
+            {
+                if (w.pid != pid) continue;
+                double area = w.w * w.h;
+                if (area > bestArea) { bestArea = area; best = w.id; }
+            }
+            return best;
+        }
+
+        // Map a pixel in the last image the model saw to a global point (top-left origin).
+        private void ImgToPoint(double imgX, double imgY, out double x, out double y)
+        {
+            double srcX = imgX * _imgToSrcX;
+            double srcY = imgY * _imgToSrcY;
+            x = _capOriginX + srcX / _capScale;
+            y = _capOriginY + srcY / _capScale;
         }
 
         private void BuildTools()
@@ -88,13 +195,15 @@ namespace Claudio.Agent
             Add(new AgentTool
             {
                 Name = "take_screenshot",
-                Description = "Capture the current screen so you can see its state. Returns image dimensions and attaches the image.",
+                Description = "See the screen. With no args, captures the main display (only the CURRENTLY VISIBLE desktop/Space). " +
+                    "If the app you need isn't visible (it may be on another desktop/Space or monitor), pass window_id from list_windows to capture that window directly.",
                 Parameters = Schema.Object(
-                    ("display", Schema.Prop(Schema.INT, "Display index (default 0 = main display)."), false)),
+                    ("window_id", Schema.Prop(Schema.INT, "Capture this specific window (id from list_windows). Works across Spaces/monitors."), false),
+                    ("display", Schema.Prop(Schema.INT, "Else, which display to capture (default 0 = main)."), false)),
                 ExecuteAsync = args =>
                 {
-                    int d = args["display"].AsInt(0);
-                    var (resp, img) = CaptureForModel(d);
+                    long wid = args["window_id"].AsLong(0);
+                    var (resp, img) = wid > 0 ? CaptureWindowForModel(wid) : CaptureForModel(args["display"].AsInt(0));
                     return Task.FromResult(ToolResult.WithImage(resp, img));
                 }
             });
@@ -121,13 +230,47 @@ namespace Claudio.Agent
             Add(new AgentTool
             {
                 Name = "focus_window",
-                Description = "Bring an application's windows to the front, by process id (pid).",
+                Description = "Bring an app to the front by pid AND return a fresh image of its window (captured directly, so it works even if the window is on another Space/monitor). Use this to SEE an app.",
                 Parameters = Schema.Object(
                     ("pid", Schema.Prop(Schema.INT, "Process id from list_windows."), true)),
                 ExecuteAsync = args =>
                 {
-                    bool ok = _desktop.FocusApp(args["pid"].AsLong(0));
-                    return Task.FromResult(ok ? ToolResult.Ok("focused") : ToolResult.Error("could not focus app"));
+                    long pid = args["pid"].AsLong(0);
+                    bool ok = _desktop.FocusApp(pid);
+                    long wid = FindMainWindowIdForPid(pid);
+                    if (wid > 0)
+                    {
+                        var (resp, img) = CaptureWindowForModel(wid);
+                        resp.Set("focused", ok);
+                        return Task.FromResult(ToolResult.WithImage(resp, img));
+                    }
+                    return Task.FromResult(ok ? ToolResult.Ok("focused (no window found to capture)") : ToolResult.Error("could not focus app"));
+                }
+            });
+
+            Add(new AgentTool
+            {
+                Name = "open_app",
+                Description = "Open or activate an application by name (e.g. 'Slack', 'Safari'). Reliable — use this to launch apps instead of Spotlight.",
+                Parameters = Schema.Object(
+                    ("name", Schema.Prop(Schema.STR, "Application name, e.g. 'Slack'."), true)),
+                ExecuteAsync = args =>
+                {
+                    _desktop.OpenApp(args["name"].AsString(""));
+                    return Task.FromResult(ToolResult.Ok($"opening {args["name"].AsString("")}"));
+                }
+            });
+
+            Add(new AgentTool
+            {
+                Name = "quit_app",
+                Description = "Gracefully quit/close an application by its process id (pid). This is the reliable way to close an app — prefer it over menus or Cmd+Q.",
+                Parameters = Schema.Object(
+                    ("pid", Schema.Prop(Schema.INT, "Process id from list_windows."), true)),
+                ExecuteAsync = args =>
+                {
+                    bool ok = _desktop.QuitApp(args["pid"].AsLong(0));
+                    return Task.FromResult(ok ? ToolResult.Ok("quit requested") : ToolResult.Error("could not quit app (pid not found?)"));
                 }
             });
 
@@ -176,8 +319,8 @@ namespace Claudio.Agent
                     ("y", Schema.Prop(Schema.NUM, "Pixel Y in the last screenshot."), true)),
                 ExecuteAsync = args =>
                 {
-                    MapToFullPx(args["x"].AsDouble(0), args["y"].AsDouble(0), out var fx, out var fy);
-                    _desktop.MouseMove(fx, fy, _displayIndex);
+                    ImgToPoint(args["x"].AsDouble(0), args["y"].AsDouble(0), out var x, out var y);
+                    _desktop.MouseMove(x, y);
                     return Task.FromResult(ToolResult.Ok("moved"));
                 }
             });
@@ -193,9 +336,9 @@ namespace Claudio.Agent
                     ("double", Schema.Prop(Schema.BOOL, "Double-click if true."), false)),
                 ExecuteAsync = args =>
                 {
-                    MapToFullPx(args["x"].AsDouble(0), args["y"].AsDouble(0), out var fx, out var fy);
+                    ImgToPoint(args["x"].AsDouble(0), args["y"].AsDouble(0), out var x, out var y);
                     int clicks = args["double"].AsBool(false) ? 2 : 1;
-                    _desktop.Click(fx, fy, args["button"].AsInt(0), clicks, _displayIndex);
+                    _desktop.Click(x, y, args["button"].AsInt(0), clicks);
                     return Task.FromResult(ToolResult.Ok("clicked"));
                 }
             });
@@ -212,9 +355,9 @@ namespace Claudio.Agent
                     ("button", Schema.Prop(Schema.INT, "0=left (default), 1=right."), false)),
                 ExecuteAsync = args =>
                 {
-                    MapToFullPx(args["x1"].AsDouble(0), args["y1"].AsDouble(0), out var fx1, out var fy1);
-                    MapToFullPx(args["x2"].AsDouble(0), args["y2"].AsDouble(0), out var fx2, out var fy2);
-                    _desktop.Drag(fx1, fy1, fx2, fy2, args["button"].AsInt(0), _displayIndex);
+                    ImgToPoint(args["x1"].AsDouble(0), args["y1"].AsDouble(0), out var x1, out var y1);
+                    ImgToPoint(args["x2"].AsDouble(0), args["y2"].AsDouble(0), out var x2, out var y2);
+                    _desktop.Drag(x1, y1, x2, y2, args["button"].AsInt(0));
                     return Task.FromResult(ToolResult.Ok("dragged"));
                 }
             });
@@ -222,16 +365,16 @@ namespace Claudio.Agent
             Add(new AgentTool
             {
                 Name = "scroll",
-                Description = "Scroll at image pixel (x, y) by (dx, dy) pixels. Positive dy scrolls up.",
+                Description = "Scroll at image pixel (x, y) by wheel notches. Positive dy scrolls UP, negative scrolls DOWN (e.g. dy=-5). Use this to read through message lists, chat history, or long pages — point (x,y) inside the scrollable area first.",
                 Parameters = Schema.Object(
-                    ("x", Schema.Prop(Schema.NUM, "Pixel X."), true),
-                    ("y", Schema.Prop(Schema.NUM, "Pixel Y."), true),
-                    ("dx", Schema.Prop(Schema.INT, "Horizontal scroll amount."), false),
-                    ("dy", Schema.Prop(Schema.INT, "Vertical scroll amount."), false)),
+                    ("x", Schema.Prop(Schema.NUM, "Pixel X inside the area to scroll."), true),
+                    ("y", Schema.Prop(Schema.NUM, "Pixel Y inside the area to scroll."), true),
+                    ("dy", Schema.Prop(Schema.INT, "Vertical notches: negative=down, positive=up. ~3-10 is a normal scroll."), false),
+                    ("dx", Schema.Prop(Schema.INT, "Horizontal notches (rarely needed)."), false)),
                 ExecuteAsync = args =>
                 {
-                    MapToFullPx(args["x"].AsDouble(0), args["y"].AsDouble(0), out var fx, out var fy);
-                    _desktop.Scroll(fx, fy, args["dx"].AsInt(0), args["dy"].AsInt(0), _displayIndex);
+                    ImgToPoint(args["x"].AsDouble(0), args["y"].AsDouble(0), out var x, out var y);
+                    _desktop.Scroll(x, y, args["dx"].AsInt(0), args["dy"].AsInt(0));
                     return Task.FromResult(ToolResult.Ok("scrolled"));
                 }
             });
@@ -259,6 +402,19 @@ namespace Claudio.Agent
                 {
                     _desktop.PressKeys(args["keys"].AsString(""));
                     return Task.FromResult(ToolResult.Ok("pressed"));
+                }
+            });
+
+            Add(new AgentTool
+            {
+                Name = "speak",
+                Description = "Talk out loud in the pet's voice (macOS text-to-speech). Use this to answer or chat with the user, or whenever asked to say something.",
+                Parameters = Schema.Object(
+                    ("text", Schema.Prop(Schema.STR, "What to say out loud."), true)),
+                ExecuteAsync = args =>
+                {
+                    _desktop.Speak(args["text"].AsString(""));
+                    return Task.FromResult(ToolResult.Ok("spoke"));
                 }
             });
 

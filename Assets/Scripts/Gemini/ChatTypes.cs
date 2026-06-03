@@ -19,6 +19,14 @@ namespace Claudio.Gemini
         public JObject FunctionArgs;        // FunctionCall args
         public JObject FunctionResponse;    // FunctionResponse payload
 
+        // Gemini 3+: opaque signature attached to model-produced parts. Must be echoed
+        // back verbatim when the model's turn is resent, or the API rejects the request.
+        public string ThoughtSignature;
+
+        // True when this text part is the model's internal "thinking" (parts[].thought == true),
+        // not a user-facing reply. Such parts must not be shown as the answer.
+        public bool IsThought;
+
         public static ChatPart MakeText(string t) => new ChatPart { Kind = PartKind.Text, Text = t };
         public static ChatPart MakeImage(byte[] png, string mime = "image/png")
             => new ChatPart { Kind = PartKind.Image, ImageBytes = png, ImageMime = mime };
@@ -57,10 +65,21 @@ namespace Claudio.Gemini
         public string FinishReason;
         public List<ChatPart> Parts = new List<ChatPart>();
 
+        /// <summary>User-facing reply text (excludes internal "thinking" parts).</summary>
         public string GetText()
         {
             var sb = new System.Text.StringBuilder();
-            foreach (var p in Parts) if (p.Kind == PartKind.Text && !string.IsNullOrEmpty(p.Text)) sb.Append(p.Text);
+            foreach (var p in Parts)
+                if (p.Kind == PartKind.Text && !p.IsThought && !string.IsNullOrEmpty(p.Text)) sb.Append(p.Text);
+            return sb.ToString();
+        }
+
+        /// <summary>The model's internal reasoning (thought parts), for logging only.</summary>
+        public string GetReasoning()
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (var p in Parts)
+                if (p.Kind == PartKind.Text && p.IsThought && !string.IsNullOrEmpty(p.Text)) sb.Append(p.Text);
             return sb.ToString();
         }
 

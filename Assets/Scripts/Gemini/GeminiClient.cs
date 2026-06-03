@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using System.Threading.Tasks;
+using Claudio.Diagnostics;
 using Claudio.Json;
 using UnityEngine;
 using UnityEngine.Networking;
@@ -38,13 +39,17 @@ namespace Claudio.Gemini
                 req.SetRequestHeader("Content-Type", "application/json");
                 req.timeout = _cfg.requestTimeoutSeconds;
 
+                ClaudioLog.Log("gemini", $"POST {_cfg.model}:generateContent ({raw.Length}B, {contents.Count} turns)");
                 await SendAsync(req);
 
                 if (req.result != UnityWebRequest.Result.Success)
                 {
                     string detail = req.downloadHandler?.text;
-                    return new GeminiResponse { Ok = false, Error = $"HTTP {(int)req.responseCode} {req.error}: {Truncate(detail, 500)}" };
+                    string err = $"HTTP {(int)req.responseCode} {req.error}: {Truncate(detail, 500)}";
+                    ClaudioLog.Log("gemini", "request failed: " + err);
+                    return new GeminiResponse { Ok = false, Error = err };
                 }
+                ClaudioLog.Log("gemini", $"response {(int)req.responseCode} ({req.downloadHandler.text?.Length ?? 0}B)");
                 return ParseResponse(req.downloadHandler.text);
             }
         }
@@ -103,7 +108,7 @@ namespace Claudio.Gemini
             switch (p.Kind)
             {
                 case PartKind.Text:
-                    return new JObject().Set("text", p.Text ?? "");
+                    return WithSignature(new JObject().Set("text", p.Text ?? ""), p);
                 case PartKind.Image:
                     var inline = new JObject()
                         .Set("mime_type", p.ImageMime)
@@ -111,13 +116,19 @@ namespace Claudio.Gemini
                     return new JObject().Set("inline_data", inline);
                 case PartKind.FunctionCall:
                     var fc = new JObject().Set("name", p.FunctionName).Set("args", p.FunctionArgs ?? new JObject());
-                    return new JObject().Set("functionCall", fc);
+                    return WithSignature(new JObject().Set("functionCall", fc), p);
                 case PartKind.FunctionResponse:
                     var fr = new JObject().Set("name", p.FunctionName).Set("response", p.FunctionResponse ?? new JObject());
                     return new JObject().Set("functionResponse", fr);
                 default:
                     return new JObject().Set("text", "");
             }
+        }
+
+        private static JObject WithSignature(JObject part, ChatPart p)
+        {
+            if (!string.IsNullOrEmpty(p.ThoughtSignature)) part.Set("thoughtSignature", p.ThoughtSignature);
+            return part;
         }
 
         // --- Response parsing ---
@@ -154,12 +165,20 @@ namespace Claudio.Gemini
             for (int i = 0; i < parts.Count; i++)
             {
                 var part = parts[i];
+                string sig = part["thoughtSignature"].AsString(part["thought_signature"].AsString(null));
                 if (part["text"] is JString)
-                    resp.Parts.Add(ChatPart.MakeText(part["text"].AsString("")));
+                {
+                    var cp = ChatPart.MakeText(part["text"].AsString(""));
+                    cp.ThoughtSignature = sig;
+                    cp.IsThought = part["thought"].AsBool(false);
+                    resp.Parts.Add(cp);
+                }
                 else if (part["functionCall"] is JObject fc)
                 {
                     var args = fc["args"] as JObject ?? new JObject();
-                    resp.Parts.Add(ChatPart.MakeFunctionCall(fc["name"].AsString(""), args));
+                    var cp = ChatPart.MakeFunctionCall(fc["name"].AsString(""), args);
+                    cp.ThoughtSignature = sig;
+                    resp.Parts.Add(cp);
                 }
             }
             resp.Ok = true;
