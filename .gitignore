@@ -6,7 +6,7 @@
 ._*
 
 # Custom folder icons
-Icon
+Icon
 
 # Volume root files
 .DocumentRevisions-V100
@@ -16,6 +16,14 @@ Icon
 .Trashes
 .VolumeIcon.icns
 .com.apple.timemachine.donotpresent
+
+### Claudio
+# Never commit the Gemini API key (config lives in persistentDataPath at runtime,
+# but if you add a Resources copy for builds, keep it out of git):
+/[Aa]ssets/Resources/agentconfig.json
+/[Aa]ssets/Resources/agentconfig.json.meta
+# Native plugin object files (the built .bundle IS committed)
+/NativePlugin/*.o
 
 ### Unity
 # Unity generated directories

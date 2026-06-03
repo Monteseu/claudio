@@ -45,13 +45,15 @@ namespace Claudio.EditorTools
         [MenuItem("Tools/Claudio/Type 'hello' in 3s")]
         public static void TypeHello()
         {
-            EditorApplication.delayCall += () =>
+            Debug.Log("[Claudio] focus a text field; typing in ~3s...");
+            double fireAt = EditorApplication.timeSinceStartup + 3.0;
+            void Tick()
             {
-                var c = Ctl();
-                Debug.Log("[Claudio] focus a text field; typing in ~3s...");
-                System.Threading.Tasks.Task.Delay(3000).ContinueWith(_ =>
-                    UnityEditor.EditorApplication.delayCall += () => c.TypeText("hello from claudio"));
-            };
+                if (EditorApplication.timeSinceStartup < fireAt) return;
+                EditorApplication.update -= Tick;
+                Ctl().TypeText("hello from claudio");
+            }
+            EditorApplication.update += Tick;
         }
     }
 }
