@@ -1,0 +1,172 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+using System.Threading.Tasks;
+using Claudio.Json;
+using UnityEngine;
+using UnityEngine.Networking;
+
+namespace Claudio.Gemini
+{
+    /// <summary>
+    /// REST client for the Gemini generateContent API with function calling and
+    /// multimodal (inline image) support. Async via UnityWebRequest; must be called
+    /// from the Unity main thread.
+    /// </summary>
+    public class GeminiClient
+    {
+        private readonly GeminiConfig _cfg;
+
+        public GeminiClient(GeminiConfig cfg) { _cfg = cfg; }
+
+        public async Task<GeminiResponse> GenerateAsync(
+            string systemInstruction,
+            List<ChatContent> contents,
+            List<ToolDeclaration> tools)
+        {
+            if (!_cfg.HasApiKey)
+                return new GeminiResponse { Ok = false, Error = $"No Gemini API key. Set it in {GeminiConfig.ConfigPath} or GEMINI_API_KEY." };
+
+            string url = $"{_cfg.endpoint}/models/{_cfg.model}:generateContent?key={_cfg.apiKey}";
+            string body = BuildRequestJson(systemInstruction, contents, tools);
+
+            using (var req = new UnityWebRequest(url, "POST"))
+            {
+                byte[] raw = Encoding.UTF8.GetBytes(body);
+                req.uploadHandler = new UploadHandlerRaw(raw);
+                req.downloadHandler = new DownloadHandlerBuffer();
+                req.SetRequestHeader("Content-Type", "application/json");
+                req.timeout = _cfg.requestTimeoutSeconds;
+
+                await SendAsync(req);
+
+                if (req.result != UnityWebRequest.Result.Success)
+                {
+                    string detail = req.downloadHandler?.text;
+                    return new GeminiResponse { Ok = false, Error = $"HTTP {(int)req.responseCode} {req.error}: {Truncate(detail, 500)}" };
+                }
+                return ParseResponse(req.downloadHandler.text);
+            }
+        }
+
+        private static Task SendAsync(UnityWebRequest req)
+        {
+            var tcs = new TaskCompletionSource<bool>();
+            var op = req.SendWebRequest();
+            op.completed += _ => tcs.TrySetResult(true);
+            return tcs.Task;
+        }
+
+        // --- Request building ---
+        private string BuildRequestJson(string systemInstruction, List<ChatContent> contents, List<ToolDeclaration> tools)
+        {
+            var root = new JObject();
+
+            if (!string.IsNullOrEmpty(systemInstruction))
+            {
+                var sysParts = new JArray();
+                sysParts.Add(new JObject().Set("text", systemInstruction));
+                root.Set("system_instruction", new JObject().Set("parts", sysParts));
+            }
+
+            var contentsArr = new JArray();
+            foreach (var c in contents) contentsArr.Add(SerializeContent(c));
+            root.Set("contents", contentsArr);
+
+            if (tools != null && tools.Count > 0)
+            {
+                var decls = new JArray();
+                foreach (var t in tools)
+                {
+                    var d = new JObject().Set("name", t.Name).Set("description", t.Description ?? "");
+                    if (t.Parameters != null) d.Set("parameters", t.Parameters);
+                    decls.Add(d);
+                }
+                var toolsArr = new JArray();
+                toolsArr.Add(new JObject().Set("functionDeclarations", decls));
+                root.Set("tools", toolsArr);
+            }
+
+            root.Set("generationConfig", new JObject().Set("temperature", _cfg.temperature));
+            return root.ToJson();
+        }
+
+        private static JObject SerializeContent(ChatContent c)
+        {
+            var parts = new JArray();
+            foreach (var p in c.Parts) parts.Add(SerializePart(p));
+            return new JObject().Set("role", c.Role).Set("parts", parts);
+        }
+
+        private static JObject SerializePart(ChatPart p)
+        {
+            switch (p.Kind)
+            {
+                case PartKind.Text:
+                    return new JObject().Set("text", p.Text ?? "");
+                case PartKind.Image:
+                    var inline = new JObject()
+                        .Set("mime_type", p.ImageMime)
+                        .Set("data", Convert.ToBase64String(p.ImageBytes ?? Array.Empty<byte>()));
+                    return new JObject().Set("inline_data", inline);
+                case PartKind.FunctionCall:
+                    var fc = new JObject().Set("name", p.FunctionName).Set("args", p.FunctionArgs ?? new JObject());
+                    return new JObject().Set("functionCall", fc);
+                case PartKind.FunctionResponse:
+                    var fr = new JObject().Set("name", p.FunctionName).Set("response", p.FunctionResponse ?? new JObject());
+                    return new JObject().Set("functionResponse", fr);
+                default:
+                    return new JObject().Set("text", "");
+            }
+        }
+
+        // --- Response parsing ---
+        private static GeminiResponse ParseResponse(string text)
+        {
+            var resp = new GeminiResponse();
+            if (!JNode.TryParse(text, out var root))
+            {
+                resp.Ok = false; resp.Error = "Unparseable response: " + Truncate(text, 300);
+                return resp;
+            }
+
+            // API-level error object
+            if (root["error"] is JObject)
+            {
+                resp.Ok = false;
+                resp.Error = root["error"]["message"].AsString("API error");
+                return resp;
+            }
+
+            var candidates = root["candidates"];
+            if (candidates.Count == 0)
+            {
+                // Could be a safety block in promptFeedback.
+                var pf = root["promptFeedback"]["blockReason"].AsString(null);
+                resp.Ok = false;
+                resp.Error = pf != null ? $"Blocked: {pf}" : "No candidates returned.";
+                return resp;
+            }
+
+            var cand = candidates[0];
+            resp.FinishReason = cand["finishReason"].AsString("");
+            var parts = cand["content"]["parts"];
+            for (int i = 0; i < parts.Count; i++)
+            {
+                var part = parts[i];
+                if (part["text"] is JString)
+                    resp.Parts.Add(ChatPart.MakeText(part["text"].AsString("")));
+                else if (part["functionCall"] is JObject fc)
+                {
+                    var args = fc["args"] as JObject ?? new JObject();
+                    resp.Parts.Add(ChatPart.MakeFunctionCall(fc["name"].AsString(""), args));
+                }
+            }
+            resp.Ok = true;
+            return resp;
+        }
+
+        private static string Truncate(string s, int n)
+            => string.IsNullOrEmpty(s) ? "" : (s.Length <= n ? s : s.Substring(0, n) + "...");
+    }
+}
