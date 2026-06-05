@@ -46,8 +46,21 @@ namespace Claudio.Native
         public void TypeText(string text) { }
         public void PressKeys(string combo) { }
         public void Speak(string text) { }
+        public void SetVoiceSettings(string voice, int rate) { }
+        public string ReadClipboard() => "";
+        public void WriteClipboard(string text) { }
+        public void OpenPath(string path) { }
+        public string PickFolder(string prompt) => "";
+        public string[] PickFiles(string prompt) => System.Array.Empty<string>();
+        public string PromptText(string title, string defaultAnswer) => "";
+        public string ChooseFromList(string prompt, string[] items, string defaultItem) => "";
+        public bool Confirm(string message, string okLabel) => false;
+        public void Notify(string title, string message) { }
+        public void EnableFileDrop() { }
+        public string[] ConsumeDroppedFiles() => System.Array.Empty<string>();
         public void EnableDragWhenUnfocused() { }
         public void SetWindowDragEnabled(bool enabled) { }
+        public bool IsWindowDragging() => false;
         public void InstallStatusItem() { }
         public void RemoveStatusItem() { }
         public void InstallHotkey() { }

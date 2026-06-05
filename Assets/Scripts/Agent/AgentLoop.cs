@@ -18,6 +18,7 @@ namespace Claudio.Agent
         void OnAction(string toolName, string detail); // a tool about to run
         void OnToolResult(string toolName, ToolResult result);
         void OnFinal(string summary);                 // task complete
+        void OnWatchContinue(string reason);          // watcher: condition not met yet, check again next interval
         void OnError(string error);
         void OnAborted();
     }
@@ -35,23 +36,26 @@ namespace Claudio.Agent
         private readonly MemoryStore _memory;
         private readonly GeminiConfig _cfg;
         private readonly string _systemPrompt;
+        private readonly LongTermMemory _longTerm;
 
         public bool IsRunning { get; private set; }
 
-        public AgentLoop(GeminiClient client, ToolRegistry tools, MemoryStore memory, GeminiConfig cfg, string systemPrompt)
+        public AgentLoop(GeminiClient client, ToolRegistry tools, MemoryStore memory, GeminiConfig cfg, string systemPrompt, LongTermMemory longTerm = null)
         {
-            _client = client; _tools = tools; _memory = memory; _cfg = cfg; _systemPrompt = systemPrompt;
+            _client = client; _tools = tools; _memory = memory; _cfg = cfg; _systemPrompt = systemPrompt; _longTerm = longTerm;
         }
 
-        public async Task RunAsync(string userPrompt, byte[] initialScreenshot, IAgentObserver obs, CancellationToken ct)
+        public async Task RunAsync(string userPrompt, byte[] initialScreenshot, IAgentObserver obs, CancellationToken ct,
+                                   List<ChatPart> attachments = null)
         {
             if (IsRunning) { obs.OnError("Agent is already working."); return; }
             IsRunning = true;
-            ClaudioLog.Log("agent", $"RunAsync start. prompt=\"{userPrompt}\" screenshot={(initialScreenshot?.Length ?? 0)}B");
+            ClaudioLog.Log("agent", $"RunAsync start. prompt=\"{userPrompt}\" screenshot={(initialScreenshot?.Length ?? 0)}B attachments={attachments?.Count ?? 0}");
             try
             {
                 var user = ChatContent.User();
                 user.Add(ChatPart.MakeText(userPrompt));
+                if (attachments != null) foreach (var p in attachments) if (p != null) user.Add(p);
                 if (initialScreenshot != null && initialScreenshot.Length > 0)
                     user.Add(ChatPart.MakeImage(initialScreenshot));
                 _memory.Add(user);
@@ -63,10 +67,13 @@ namespace Claudio.Agent
                 {
                     if (ct.IsCancellationRequested) { obs.OnAborted(); return; }
 
+                    await MaybeSummarizeAsync(); // compact old turns into a rolling summary when long
+                    if (ct.IsCancellationRequested) { obs.OnAborted(); return; }
+
                     ClaudioLog.Log("agent", $"iteration {iter}: calling model ({_memory.Contents().Count} turns)");
-                    // Append the live list of integration (MCP) tools so the model prefers them
-                    // (they may register after the loop was constructed).
-                    string systemInstruction = _systemPrompt + _tools.ExternalToolsNote();
+                    // System prompt + live MCP tool list + rolling summary + long-term memory.
+                    string systemInstruction = _systemPrompt + _tools.ExternalToolsNote() + _memory.SummaryNote()
+                        + (_longTerm != null ? _longTerm.PromptBlock() : "");
                     var resp = await _client.GenerateAsync(systemInstruction, _memory.Contents(), _tools.Declarations());
                     if (ct.IsCancellationRequested) { obs.OnAborted(); return; }
 
@@ -117,6 +124,7 @@ namespace Claudio.Agent
                     // Run every requested tool; collect responses (+images) into one user turn.
                     var toolTurn = ChatContent.User();
                     bool finishRequested = false;
+                    bool watchContinue = false;
                     string finishSummary = null;
 
                     foreach (var call in calls)
@@ -139,7 +147,7 @@ namespace Claudio.Agent
                             toolTurn.Add(ChatPart.MakeImage(result.Image));
 
                         obs.OnToolResult(call.FunctionName, result);
-                        if (result.IsFinish) { finishRequested = true; finishSummary = result.FinishSummary; }
+                        if (result.IsFinish) { finishRequested = true; finishSummary = result.FinishSummary; if (result.Watching) watchContinue = true; }
                     }
 
                     if (repeat >= 2)
@@ -160,7 +168,11 @@ namespace Claudio.Agent
 
                     _memory.Add(toolTurn);
 
-                    if (finishRequested) { ClaudioLog.Log("agent", "finished: " + finishSummary); obs.OnFinal(finishSummary ?? "Done."); return; }
+                    if (finishRequested)
+                    {
+                        if (watchContinue) { ClaudioLog.Log("agent", "watch: not yet (" + finishSummary + ")"); obs.OnWatchContinue(finishSummary ?? ""); return; }
+                        ClaudioLog.Log("agent", "finished: " + finishSummary); obs.OnFinal(finishSummary ?? "Done."); return;
+                    }
                 }
 
                 ClaudioLog.Log("agent", $"hit max iterations ({maxIter})");
@@ -176,6 +188,34 @@ namespace Claudio.Agent
                 IsRunning = false;
                 _memory.Save();
             }
+        }
+
+        // Fold the oldest turns into a rolling summary when the conversation gets long, so we
+        // keep context without resending everything (cuts tokens/latency).
+        private async Task MaybeSummarizeAsync()
+        {
+            const int threshold = 70, keepRecent = 30;
+            if (!_memory.NeedsSummarize(threshold)) return;
+            var prefix = _memory.PrefixToSummarize(keepRecent);
+            if (prefix.Count == 0) return;
+
+            string transcript = MemoryStore.RenderTurns(prefix);
+            if (transcript.Length > 8000) transcript = transcript.Substring(0, 8000) + "…";
+
+            const string sys = "You are a precise note-taker. Summarize the conversation so far into concise bullet points, " +
+                "preserving the user's goals, decisions, key facts, and any app/window/channel/element names needed to continue. Under 200 words.";
+            var u = ChatContent.User();
+            u.Add(ChatPart.MakeText(
+                (string.IsNullOrWhiteSpace(_memory.RollingSummary) ? "" : "Previous summary:\n" + _memory.RollingSummary + "\n\n") +
+                "Conversation to fold in:\n" + transcript));
+
+            var resp = await _client.GenerateAsync(sys, new List<ChatContent> { u }, null);
+            if (resp.Ok && !string.IsNullOrWhiteSpace(resp.GetText()))
+            {
+                _memory.CompactKeepingRecent(keepRecent, resp.GetText());
+                ClaudioLog.Log("memory", $"summarized {prefix.Count} old turns");
+            }
+            else ClaudioLog.Log("memory", "summarize skipped: " + (resp.Ok ? "empty" : resp.Error));
         }
 
         private static string Trim(string s, int max)
@@ -230,8 +270,12 @@ Guidelines:
 - A plain `take_screenshot` only shows the CURRENTLY VISIBLE desktop, which is often empty (apps live on other Spaces/monitors). To SEE a specific app, the reliable path is: `list_windows` → `focus_window(pid)`. focus_window RETURNS an image of that app's window captured directly, even across Spaces — so you don't need a display screenshot at all to read an app.
 - You can also `take_screenshot(window_id=…)` to re-capture a specific window without re-focusing.
 - Coordinates from a window image map to that window, so you can click within it after a focus_window/window screenshot.
-- PREFER Accessibility over pixel-clicking: call `list_ui_elements` with the app's pid to get labeled buttons/fields/links with ids, then `press_element` / `set_element_text` to act on them. This is far more reliable than guessing coordinates. Fall back to screenshot + `click` only when the target isn't in the element list. (Element ids change each time you call list_ui_elements, so act on fresh ids.)
-- All click/drag/move coordinates are PIXELS within the most recent screenshot you received, origin at the top-left. Re-screenshot after the screen changes so your coordinates stay accurate.
+- CLICKING — prefer the reliable tools in this order, falling back only when each doesn't fit:
+  1. Accessibility: call `list_ui_elements` with the app's pid for labeled buttons/fields/links with ids, then `press_element` / `set_element_text`. Best when the element is listed. (Ids change each call — act on fresh ids.) NOTE: some apps (e.g. Unity, games, custom-rendered UIs) expose almost no AX elements — if list_ui_elements returns only the window chrome, skip this.
+  2. `click_target(""describe what to click"")`: locates the element visually and clicks it. Use this instead of guessing pixels — it is much more accurate, and it captures its own fresh screenshot, so you do NOT need to take_screenshot or compute coordinates first. This is the right tool for Unity and any app the AX list can't see.
+  3. `click(x,y)` with explicit pixels: last resort, only for a blank coordinate with no describable element.
+- Do NOT hand-guess pixel coordinates for `click` by reading them off a screenshot — that is unreliable. Use `click_target` with a description instead.
+- All click/drag/move PIXEL coordinates are within the most recent screenshot you received, origin at the top-left. Re-screenshot after the screen changes so your coordinates stay accurate.
 - To open or launch an application, use `open_app` with its name (e.g. open_app ""Slack""). This is far more reliable than Spotlight — do NOT use cmd+space to launch apps. After opening an app, `wait` about 1500 ms, then `take_screenshot`.
 - To search the web: `open_app` + `focus_window` the browser, then `list_ui_elements` and find the address/search field (an AXTextField, often named like ""Search with Google or enter address""). `set_element_text` that field to your query — this is more reliable than typing — then `press_keys` 'enter', wait, and `take_screenshot`. Only if no such field is listed, fall back to `press_keys` 'cmd+l' then `type_text`. Keep going until you've actually shown/found what was asked.
 - After any `type_text` or `set_element_text`, the text only lands if the field is focused. Verify with a screenshot or by re-reading the element's value; if it didn't appear, click/select the field (or use set_element_text) before retrying — don't blindly repeat the same keystrokes.

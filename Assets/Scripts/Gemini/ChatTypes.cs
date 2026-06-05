@@ -58,6 +58,17 @@ namespace Claudio.Gemini
     }
 
     /// <summary>Parsed result of one generateContent call.</summary>
+    /// <summary>Result of a single-shot UI grounding call (see GeminiClient.GroundAsync).</summary>
+    public class GroundResult
+    {
+        public bool Found;
+        public double NormX, NormY;  // 0..1000 normalized center of the target
+        public string Label;
+        public string Error;
+
+        public bool Valid => Found && NormX >= 0 && NormY >= 0 && NormX <= 1000 && NormY <= 1000;
+    }
+
     public class GeminiResponse
     {
         public bool Ok;

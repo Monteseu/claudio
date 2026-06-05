@@ -27,6 +27,14 @@ namespace Claudio.UI
             return go;
         }
 
+        /// <summary>Add a dark outline so text stays readable on any background (no panel needed).</summary>
+        public static void AddOutline(Text t)
+        {
+            var o = t.gameObject.AddComponent<UnityEngine.UI.Outline>();
+            o.effectColor = new Color(0f, 0f, 0f, 0.9f);
+            o.effectDistance = new Vector2(1.6f, -1.6f);
+        }
+
         public static Text Label(string name, Transform parent, Font font, int fontSize, Color color,
                                  TextAnchor anchor = TextAnchor.UpperLeft)
         {

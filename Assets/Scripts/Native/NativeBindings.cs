@@ -53,9 +53,14 @@ namespace Claudio.Native
         // --- Menu bar + hotkey ---
         [DllImport(LIB)] public static extern void Claudio_EnableDragWhenUnfocused();
         [DllImport(LIB)] public static extern void Claudio_SetWindowDragEnabled([MarshalAs(UnmanagedType.I1)] bool enabled);
+        [DllImport(LIB)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool Claudio_IsWindowDragging();
         [DllImport(LIB)] public static extern void Claudio_InstallStatusItem();
         [DllImport(LIB)] public static extern void Claudio_RemoveStatusItem();
         [DllImport(LIB)] public static extern void Claudio_InstallHotkey();
         [DllImport(LIB)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool Claudio_ConsumeToggleRequest();
+
+        // --- File drag & drop (Finder -> pet) ---
+        [DllImport(LIB)] public static extern void Claudio_EnableFileDrop();
+        [DllImport(LIB)] public static extern IntPtr Claudio_ConsumeDroppedFiles();
     }
 }

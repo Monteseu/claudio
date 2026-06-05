@@ -5,6 +5,16 @@ using UnityEngine.UI;
 
 namespace Claudio.UI
 {
+    /// <summary>All editable settings, passed between SettingsPanel and AgentManager.</summary>
+    public class SettingsData
+    {
+        public string apiKey, systemPrompt, ttsVoice;
+        public float textScale = 1f, petScale = 1f;
+        // Integrations (written into mcpServers by AgentManager). Blank = keep current.
+        public string slackToken, notionToken, gcalCreds;
+        public string reactiveInterval; // "min-max" seconds for reactive mode (e.g. "15-30")
+    }
+
     /// <summary>
     /// Settings card (right-click → Settings): dim backdrop + centered panel with a header,
     /// a masked Gemini API-key field, and a scrollable multiline system-instructions field,
@@ -15,10 +25,12 @@ namespace Claudio.UI
     {
         public RectTransform Root { get; private set; }
         public bool IsOpen { get; private set; }
-        public Action<string, string, float, float> OnSave;  // apiKey, systemPrompt, textScale, petScale
+        public Action<SettingsData> OnSave;
         public Action<float, float> OnPreview;                // live (textScale, petScale)
+        public Action OnPickFile;                             // request an async file pick (result via SetPickedFile)
+        public Action<string> OnAuthorizeGcal;                // run Google Calendar OAuth with the given creds path
 
-        private const float W = 560f, H = 560f;
+        private const float W = 560f, H = 888f;
         private static readonly Color Backdrop = new Color(0f, 0f, 0f, 0.5f);
         private static readonly Color Card = new Color(0.12f, 0.13f, 0.17f, 1f);
         private static readonly Color Header = new Color(0.16f, 0.17f, 0.23f, 1f);
@@ -30,6 +42,8 @@ namespace Claudio.UI
         private static readonly Color SaveHover = new Color(0.26f, 0.62f, 0.44f, 1f);
         private static readonly Color CancelCol = new Color(0.28f, 0.22f, 0.26f, 1f);
         private static readonly Color CancelHover = new Color(0.40f, 0.30f, 0.34f, 1f);
+        private static readonly Color AuthCol = new Color(0.24f, 0.34f, 0.62f, 1f);
+        private static readonly Color AuthHover = new Color(0.32f, 0.45f, 0.80f, 1f);
 
         private class Field
         {
@@ -40,6 +54,7 @@ namespace Claudio.UI
             public RectTransform content;  // for multiline scroll
             public ScrollRect scroll;      // for multiline scroll
             public string value = "";
+            public int caret;             // insertion index into value
             public bool secret;
             public bool multiline;
             public string placeholder;
@@ -54,11 +69,12 @@ namespace Claudio.UI
         }
 
         private GameObject _backdrop;
-        private Field _api, _prompt, _focus;
+        private Field _api, _prompt, _voice, _focus;
+        private Field _slack, _notion, _gcal, _reactive;
         private Stepper _textStepper, _petStepper;
         private float _origTextScale = 1f, _origPetScale = 1f;
-        private RectTransform _saveRect, _cancelRect;
-        private Image _saveBg, _cancelBg;
+        private RectTransform _saveRect, _cancelRect, _gcalPickRect, _gcalAuthRect;
+        private Image _saveBg, _cancelBg, _gcalPickBg, _gcalAuthBg;
         private bool _caretOn;
         private float _caretAt;
 
@@ -82,14 +98,34 @@ namespace Claudio.UI
             ((RectTransform)title.transform).offsetMin = new Vector2(20, 0);
             title.text = "<b>Claudio Settings</b>";
 
-            Header2(card.transform, font, "Gemini API Key", 66);
-            _api = MakeSingleLine(card.transform, font, 90, "Paste your Gemini API key", secret: true);
+            Header2(card.transform, font, "Gemini API Key", 60);
+            _api = MakeSingleLine(card.transform, font, 82, "Paste your Gemini API key", secret: true);
 
-            Header2(card.transform, font, "System Instructions (persona)", 146);
-            _prompt = MakeMultiline(card.transform, font, 170, 180, "How should Claudio behave?"); // 170..350
+            Header2(card.transform, font, "System Instructions (persona)", 130);
+            _prompt = MakeMultiline(card.transform, font, 152, 170, "How should Claudio behave?"); // 152..322
 
-            _textStepper = MakeStepper(card.transform, font, "Text size", 364, 0.6f, 2.5f, 0.1f);
-            _petStepper = MakeStepper(card.transform, font, "Pet size", 406, 0.3f, 3.0f, 0.1f);
+            _textStepper = MakeStepper(card.transform, font, "Text size", 336, 0.6f, 2.5f, 0.1f);
+            _petStepper = MakeStepper(card.transform, font, "Pet size", 376, 0.3f, 3.0f, 0.1f);
+
+            Header2(card.transform, font, "Speaking voice (macOS ‘say’; blank = default)", 420);
+            _voice = MakeSingleLine(card.transform, font, 442, "e.g. Samantha, Daniel, Mónica", secret: false);
+
+            // --- Integrations (written into mcpServers; connect on next launch) ---
+            Header2(card.transform, font, "──  Integrations  (apply on next launch)  ──", 498);
+
+            Header2(card.transform, font, "Slack token (xoxp-…)", 516);
+            _slack = MakeSingleLine(card.transform, font, 538, "xoxp-…  (blank = keep current)", secret: true);
+
+            Header2(card.transform, font, "Notion integration token (ntn_…)", 584);
+            _notion = MakeSingleLine(card.transform, font, 606, "ntn_…  (blank = keep current)", secret: true);
+
+            Header2(card.transform, font, "Google Calendar OAuth credentials (.json)", 652);
+            _gcal = MakeSingleLine(card.transform, font, 674, "/path/to/gcp-oauth.keys.json", secret: false);
+            _gcalPickRect = MakeButton(card.transform, font, "Choose .json…", 24, 720, 170, 32, FieldIdle, out _gcalPickBg);
+            _gcalAuthRect = MakeButton(card.transform, font, "Authorize Google", 24 + 170 + 12, 720, 210, 32, AuthCol, out _gcalAuthBg);
+
+            Header2(card.transform, font, "Reactive mode scan interval (seconds, e.g. 15-30)", 762);
+            _reactive = MakeSingleLine(card.transform, font, 784, "15-30", secret: false);
 
             _saveRect = MakeButton(card.transform, font, "Save", W - 24 - 120, H - 56, 120, 40, SaveCol, out _saveBg);
             _cancelRect = MakeButton(card.transform, font, "Cancel", W - 24 - 120 - 12 - 120, H - 56, 120, 40, CancelCol, out _cancelBg);
@@ -97,13 +133,19 @@ namespace Claudio.UI
             card.SetActive(false);
         }
 
-        public void Open(string apiKey, string systemPrompt, float textScale, float petScale)
+        public void Open(SettingsData d)
         {
-            _api.value = apiKey ?? "";
-            _prompt.value = string.IsNullOrWhiteSpace(systemPrompt) ? Claudio.Agent.AgentPrompt.DefaultPersona : systemPrompt;
-            _textStepper.value = Mathf.Clamp(textScale, _textStepper.min, _textStepper.max);
-            _petStepper.value = Mathf.Clamp(petScale, _petStepper.min, _petStepper.max);
+            _api.value = d.apiKey ?? "";
+            _prompt.value = string.IsNullOrWhiteSpace(d.systemPrompt) ? Claudio.Agent.AgentPrompt.DefaultPersona : d.systemPrompt;
+            _voice.value = d.ttsVoice ?? "";
+            _slack.value = d.slackToken ?? "";
+            _notion.value = d.notionToken ?? "";
+            _gcal.value = d.gcalCreds ?? "";
+            _reactive.value = d.reactiveInterval ?? "";
+            _textStepper.value = Mathf.Clamp(d.textScale, _textStepper.min, _textStepper.max);
+            _petStepper.value = Mathf.Clamp(d.petScale, _petStepper.min, _petStepper.max);
             _origTextScale = _textStepper.value; _origPetScale = _petStepper.value;
+            foreach (var f in new[] { _api, _prompt, _voice, _slack, _notion, _gcal, _reactive }) f.caret = f.value.Length;
             _focus = _prompt;
             IsOpen = true;
             if (_backdrop != null) _backdrop.SetActive(true);
@@ -133,9 +175,21 @@ namespace Claudio.UI
             if (!IsOpen || _focus == null) return;
             var kb = Keyboard.current;
             if (kb != null && CmdOrCtrl(kb)) return;
-            if (c < ' ' || c == 127) return;
-            _focus.value += c;
-            Render(_focus);
+            if (!IsPrintable(c)) return; // drop control chars + macOS arrow/function private-use codes
+            InsertAtCaret(_focus, c.ToString());
+        }
+
+        // Printable text only: excludes control chars, DEL, and the 0xF700–0xF8FF private-use block
+        // that macOS uses for arrow/function keys (which would otherwise appear as garbage glyphs).
+        private static bool IsPrintable(char c) => c >= (char)32 && c != (char)127 && !(c >= (char)0xF700 && c <= (char)0xF8FF);
+
+        private void InsertAtCaret(Field f, string s)
+        {
+            if (f == null || string.IsNullOrEmpty(s)) return;
+            int c = Mathf.Clamp(f.caret, 0, f.value.Length);
+            f.value = f.value.Substring(0, c) + s + f.value.Substring(c);
+            f.caret = c + s.Length;
+            Render(f);
         }
 
         private void Update()
@@ -153,6 +207,8 @@ namespace Claudio.UI
                 Vector2 p = mouse.position.ReadValue();
                 _saveBg.color = Contains(_saveRect, p) ? SaveHover : SaveCol;
                 _cancelBg.color = Contains(_cancelRect, p) ? CancelHover : CancelCol;
+                _gcalPickBg.color = Contains(_gcalPickRect, p) ? FieldFocus : FieldIdle;
+                _gcalAuthBg.color = Contains(_gcalAuthRect, p) ? AuthHover : AuthCol;
                 StepperHover(_textStepper, p);
                 StepperHover(_petStepper, p);
 
@@ -164,34 +220,156 @@ namespace Claudio.UI
                     if (Contains(_textStepper.plus, p)) { StepperAdjust(_textStepper, +1); return; }
                     if (Contains(_petStepper.minus, p)) { StepperAdjust(_petStepper, -1); return; }
                     if (Contains(_petStepper.plus, p)) { StepperAdjust(_petStepper, +1); return; }
-                    if (Contains(_api.hit, p)) SetFocus(_api);
-                    else if (Contains(_prompt.hit, p)) SetFocus(_prompt);
+                    if (Contains(_gcalPickRect, p)) { OnPickFile?.Invoke(); return; }
+                    if (Contains(_gcalAuthRect, p)) { OnAuthorizeGcal?.Invoke(_gcal.value.Trim()); return; }
+                    if (Contains(_api.hit, p)) FocusAndPlace(_api, p);
+                    else if (Contains(_prompt.hit, p)) FocusAndPlace(_prompt, p);
+                    else if (Contains(_voice.hit, p)) FocusAndPlace(_voice, p);
+                    else if (Contains(_slack.hit, p)) FocusAndPlace(_slack, p);
+                    else if (Contains(_notion.hit, p)) FocusAndPlace(_notion, p);
+                    else if (Contains(_gcal.hit, p)) FocusAndPlace(_gcal, p);
+                    else if (Contains(_reactive.hit, p)) FocusAndPlace(_reactive, p);
                 }
             }
 
             if (kb == null || _focus == null) return;
-            if (CmdOrCtrl(kb) && kb.vKey.wasPressedThisFrame)
+            var f = _focus;
+            bool cmd = CmdOrCtrl(kb);
+
+            if (cmd && kb.vKey.wasPressedThisFrame)
             {
                 string clip = GUIUtility.systemCopyBuffer ?? "";
-                if (!_focus.multiline) clip = clip.Replace("\r", " ").Replace("\n", " ");
-                _focus.value += clip.Trim(); Render(_focus); return;
+                clip = f.multiline ? clip.Replace("\r", "") : clip.Replace("\r", " ").Replace("\n", " ");
+                InsertAtCaret(f, clip);
+                return;
             }
-            if (kb.backspaceKey.wasPressedThisFrame && _focus.value.Length > 0)
+            if (kb.backspaceKey.wasPressedThisFrame)
             {
-                _focus.value = _focus.value.Substring(0, _focus.value.Length - 1); Render(_focus);
+                if (f.caret > 0) { f.value = f.value.Remove(f.caret - 1, 1); f.caret--; Render(f); }
+                return;
             }
+            if (kb.deleteKey.wasPressedThisFrame)
+            {
+                if (f.caret < f.value.Length) { f.value = f.value.Remove(f.caret, 1); Render(f); }
+                return;
+            }
+            if (kb.leftArrowKey.wasPressedThisFrame)  { f.caret = cmd ? LineStart(f) : Mathf.Max(0, f.caret - 1); ShowCaret(); Render(f); return; }
+            if (kb.rightArrowKey.wasPressedThisFrame) { f.caret = cmd ? LineEnd(f)   : Mathf.Min(f.value.Length, f.caret + 1); ShowCaret(); Render(f); return; }
+            if (kb.upArrowKey.wasPressedThisFrame)     { f.caret = CaretLineMove(f, -1); ShowCaret(); Render(f); return; }
+            if (kb.downArrowKey.wasPressedThisFrame)   { f.caret = CaretLineMove(f, +1); ShowCaret(); Render(f); return; }
+            if (kb.homeKey.wasPressedThisFrame) { f.caret = LineStart(f); ShowCaret(); Render(f); return; }
+            if (kb.endKey.wasPressedThisFrame)  { f.caret = LineEnd(f);   ShowCaret(); Render(f); return; }
             if (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame)
             {
-                if (_focus.multiline) { _focus.value += "\n"; Render(_focus); }
+                if (f.multiline) InsertAtCaret(f, "\n");
                 else SetFocus(_prompt);
             }
         }
 
-        private void SetFocus(Field f) { _focus = f; _caretOn = true; _caretAt = Time.unscaledTime; RenderAll(); }
+        private void ShowCaret() { _caretOn = true; _caretAt = Time.unscaledTime; }
+        private void SetFocus(Field f) { _focus = f; f.caret = f.value.Length; _caretOn = true; _caretAt = Time.unscaledTime; RenderAll(); }
+
+        private void FocusAndPlace(Field f, Vector2 screenPos)
+        {
+            SetFocus(f);
+            f.caret = GetCharIndex(f, screenPos);
+            Render(f);
+        }
+
+        // Start of the logical line (after the previous '\n') containing the caret.
+        private static int LineStart(Field f)
+        {
+            if (f.caret <= 0 || f.value.Length == 0) return 0;
+            int nl = f.value.LastIndexOf('\n', Mathf.Min(f.caret - 1, f.value.Length - 1));
+            return nl < 0 ? 0 : nl + 1;
+        }
+
+        // End of the logical line (before the next '\n') containing the caret.
+        private static int LineEnd(Field f)
+        {
+            if (f.value.Length == 0) return 0;
+            int nl = f.value.IndexOf('\n', Mathf.Min(f.caret, f.value.Length));
+            return nl < 0 ? f.value.Length : nl;
+        }
+
+        // Move the caret up/down one logical line, keeping the column where possible.
+        private static int CaretLineMove(Field f, int dir)
+        {
+            if (string.IsNullOrEmpty(f.value)) return 0;
+            int ls = LineStart(f);
+            int col = f.caret - ls;
+            if (dir < 0)
+            {
+                if (ls <= 0) return f.caret; // already on the first line
+                int prevEnd = ls - 1; // the '\n' ending the previous line
+                int prevStart = prevEnd <= 0 ? 0 : f.value.LastIndexOf('\n', prevEnd - 1) + 1;
+                return prevStart + Mathf.Min(col, prevEnd - prevStart);
+            }
+            int le = LineEnd(f);
+            if (le >= f.value.Length) return f.caret; // already on the last line
+            int nextStart = le + 1;
+            int nextEnd = f.value.IndexOf('\n', nextStart);
+            if (nextEnd < 0) nextEnd = f.value.Length;
+            return nextStart + Mathf.Min(col, nextEnd - nextStart);
+        }
+
+        // Map a click to a character index using the text's layout generator (best-effort).
+        private int GetCharIndex(Field f, Vector2 screenPos)
+        {
+            try
+            {
+                var t = f.label; var rt = t.rectTransform;
+                if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(rt, screenPos, null, out Vector2 local))
+                    return f.value.Length;
+                string val = f.secret ? new string('•', f.value.Length) : f.value;
+                var settings = t.GetGenerationSettings(new Vector2(rt.rect.width, 0f));
+                var gen = t.cachedTextGeneratorForLayout;
+                gen.Populate(val, settings);
+                if (gen.lineCount == 0) return 0;
+                float ppu = t.pixelsPerUnit;
+                Vector2 gp = local * ppu;
+                int line = gen.lineCount - 1;
+                for (int i = 0; i < gen.lineCount; i++)
+                {
+                    var li = gen.lines[i];
+                    if (gp.y >= li.topY - li.height) { line = i; break; }
+                }
+                int start = gen.lines[line].startCharIdx;
+                int end = (line + 1 < gen.lineCount) ? gen.lines[line + 1].startCharIdx : f.value.Length;
+                int idx = end;
+                for (int i = start; i < end && i < gen.characters.Count; i++)
+                {
+                    var ci = gen.characters[i];
+                    if (gp.x < ci.cursorPos.x + ci.charWidth * 0.5f) { idx = i; break; }
+                }
+                return Mathf.Clamp(idx, 0, f.value.Length);
+            }
+            catch { return f.value.Length; }
+        }
+
+        /// <summary>Set the Google Calendar credentials path (called back after an async file pick).</summary>
+        public void SetPickedFile(string path)
+        {
+            if (string.IsNullOrEmpty(path) || _gcal == null) return;
+            _gcal.value = path;
+            _gcal.caret = _gcal.value.Length;
+            if (IsOpen) Render(_gcal);
+        }
 
         private void DoSave()
         {
-            OnSave?.Invoke(_api.value.Trim(), _prompt.value.Trim(), _textStepper.value, _petStepper.value);
+            OnSave?.Invoke(new SettingsData
+            {
+                apiKey = _api.value.Trim(),
+                systemPrompt = _prompt.value.Trim(),
+                ttsVoice = _voice.value.Trim(),
+                textScale = _textStepper.value,
+                petScale = _petStepper.value,
+                slackToken = _slack.value.Trim(),
+                notionToken = _notion.value.Trim(),
+                gcalCreds = _gcal.value.Trim(),
+                reactiveInterval = _reactive.value.Trim(),
+            });
             CloseInternal(); // values applied; do NOT revert
         }
 
@@ -214,15 +392,24 @@ namespace Claudio.UI
             if (s?.valueText != null) s.valueText.text = s.value.ToString("0.0") + "×";
         }
 
-        private void RenderAll() { Render(_api); Render(_prompt); RenderStepper(_textStepper); RenderStepper(_petStepper); }
+        private void RenderAll() { Render(_api); Render(_prompt); Render(_voice); Render(_slack); Render(_notion); Render(_gcal); Render(_reactive); RenderStepper(_textStepper); RenderStepper(_petStepper); }
 
         private void Render(Field f)
         {
             bool focused = _focus == f;
-            string caret = focused && _caretOn ? "<color=#6cf>|</color>" : "";
+            // Caret glyph kept at constant width (transparent when blinking off) so text doesn't jitter.
+            string caret = focused ? (_caretOn ? "<color=#66ccffff>|</color>" : "<color=#66ccff00>|</color>") : "";
             string shown;
-            if (string.IsNullOrEmpty(f.value)) shown = focused ? caret : $"<color=#666>{f.placeholder}</color>";
-            else shown = (f.secret ? new string('•', f.value.Length) : f.value) + caret;
+            if (string.IsNullOrEmpty(f.value))
+            {
+                shown = focused ? caret : $"<color=#666>{f.placeholder}</color>";
+            }
+            else
+            {
+                string body = f.secret ? new string('•', f.value.Length) : f.value;
+                int c = Mathf.Clamp(f.caret, 0, body.Length);
+                shown = body.Substring(0, c) + caret + body.Substring(c);
+            }
             f.label.text = shown;
             if (f.bg != null) f.bg.color = focused ? FieldFocus : FieldIdle;
             if (f.underline != null) f.underline.color = focused ? Accent : new Color(Accent.r, Accent.g, Accent.b, 0.25f);
@@ -234,7 +421,9 @@ namespace Claudio.UI
                 float th = f.label.cachedTextGeneratorForLayout.GetPreferredHeight(f.label.text, s) / f.label.pixelsPerUnit;
                 f.content.sizeDelta = new Vector2(0, Mathf.Max(th, 10f));
                 Canvas.ForceUpdateCanvases();
-                f.scroll.verticalNormalizedPosition = 0f; // keep the caret/newest line in view
+                // Only auto-scroll to the bottom when editing at the end; otherwise stay put so
+                // editing the middle of the text doesn't jump the view away from the caret.
+                if (f.caret >= f.value.Length) f.scroll.verticalNormalizedPosition = 0f;
             }
         }
 

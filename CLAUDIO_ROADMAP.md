@@ -52,7 +52,9 @@ reliable, capable, safe, and shippable.
 - **OCR fallback** (macOS Vision framework) for text not exposed via AX.
 - "Find on screen / find element by label" helper; element-relative clicking.
 
-### C. Tooling expansion  [P1]
+### C. Tooling expansion  [P1] — ✅ DONE (browser MCP deferred)
+Shipped: clipboard read/write, file read/list/open (`~`-aware), `wait_for_change` (screen-diff),
+MCP output truncation (Slack CSV). Deferred: Playwright/browser MCP.
 - **Browser automation via a Playwright/Chrome MCP** → web tasks become API-reliable instead of
   clicking around Firefox (directly addresses the "goose images" failure).
 - Clipboard read/write; sandboxed file read/list/open; "wait until screen changes" (screenshot
@@ -60,7 +62,9 @@ reliable, capable, safe, and shippable.
 - Truncate/paginate large tool outputs (cap MCP results, summarize CSVs).
 - More MCP servers (filesystem, calendar, etc.) — config-driven.
 
-### D. Memory & context  [P1]
+### D. Memory & context  [P1] — ✅ DONE
+Shipped: rolling summarization (folds old turns into a kept summary), long-term cross-session
+memory (`remember` tool + `memory.json`, injected into the system prompt).
 - **Conversation manager** with rolling summarization of old turns to cut tokens.
 - **Long-term memory**: persist user facts/preferences; recall across sessions; optional
   "continue last session".
@@ -79,7 +83,10 @@ reliable, capable, safe, and shippable.
 - Formalize the **audit log**; redact secrets from logs/screenshots.
 
 ### G. UX / UI polish  [P1/P2]
-- Pet **states/animations** (idle / thinking / acting / success / error) using the Quirky anims.
+- Pet **states/animations** (idle / dragging / acting / click / error) using the Quirky anims. ✅ DONE
+  - Body layer: Idle_A (idle) / Fly (dragging) / Lay (working) / Spin (click, one-shot).
+  - Face layer: Eyes_Blink (idle) / Eyes_Excited (working) / Eyes_Trauma (error, one-shot).
+  - Driven by `PetAnimator` via `CrossFadeInFixedTime` (no transitions); wired from `AgentManager`.
 - **Conversation/transcript view**; history scrollback.
 - Settings: add model/temperature/iterations, **MCP management UI**, permission status, voice
   picker, multi-monitor picker; store key in **Keychain** (not plaintext).

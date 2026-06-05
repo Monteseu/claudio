@@ -10,6 +10,7 @@ namespace Claudio.Agent
         public JObject Response;        // functionResponse.response payload
         public byte[] Image;            // optional screenshot to attach in the same turn
         public bool IsFinish;           // true when the 'finish' tool was called
+        public bool Watching;           // true when 'keep_watching' ended the run (watcher: not met yet)
         public string FinishSummary;
 
         public static ToolResult Ok(string msg = "ok")
@@ -26,6 +27,9 @@ namespace Claudio.Agent
 
         public static ToolResult Finish(string summary)
             => new ToolResult { IsFinish = true, FinishSummary = summary, Response = new JObject().Set("result", "finished") };
+
+        public static ToolResult KeepWatching(string reason)
+            => new ToolResult { IsFinish = true, Watching = true, FinishSummary = reason, Response = new JObject().Set("result", "watching") };
     }
 
     /// <summary>A callable tool: a Gemini function declaration plus its executor.</summary>

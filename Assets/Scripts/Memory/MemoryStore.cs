@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using Claudio.Gemini;
 using Claudio.Json;
 using UnityEngine;
@@ -34,6 +35,54 @@ namespace Claudio.Memory
         }
 
         public IReadOnlyList<ChatContent> History => _history;
+
+        // --- Rolling summarization ---
+        /// <summary>Condensed summary of turns that have been dropped from the live window.</summary>
+        public string RollingSummary { get; private set; } = "";
+
+        /// <summary>True when history is long enough to warrant summarizing the oldest turns.</summary>
+        public bool NeedsSummarize(int threshold) => _history.Count > threshold;
+
+        /// <summary>The oldest turns (the prefix that would be summarized), keeping the most recent ones.</summary>
+        public List<ChatContent> PrefixToSummarize(int keepRecent)
+        {
+            int n = _history.Count - keepRecent;
+            return n > 0 ? _history.GetRange(0, n) : new List<ChatContent>();
+        }
+
+        /// <summary>Drop the oldest turns (keeping the most recent) and set the rolling summary.</summary>
+        public void CompactKeepingRecent(int keepRecent, string newSummary)
+        {
+            int n = _history.Count - keepRecent;
+            if (n > 0) _history.RemoveRange(0, n);
+            if (!string.IsNullOrWhiteSpace(newSummary)) RollingSummary = newSummary.Trim();
+        }
+
+        /// <summary>System-prompt addendum carrying the rolling summary (empty if none).</summary>
+        public string SummaryNote()
+            => string.IsNullOrWhiteSpace(RollingSummary) ? "" : "\n\n=== Summary of earlier conversation ===\n" + RollingSummary;
+
+        /// <summary>Render turns as plain text (for feeding to the summarizer).</summary>
+        public static string RenderTurns(List<ChatContent> turns)
+        {
+            var sb = new StringBuilder();
+            foreach (var c in turns)
+            {
+                foreach (var p in c.Parts)
+                {
+                    switch (p.Kind)
+                    {
+                        case PartKind.Text: if (!string.IsNullOrWhiteSpace(p.Text)) sb.Append(c.Role).Append(": ").Append(p.Text).Append('\n'); break;
+                        case PartKind.FunctionCall: sb.Append("assistant called ").Append(p.FunctionName).Append('(').Append(p.FunctionArgs?.ToJson() ?? "").Append(")\n"); break;
+                        case PartKind.FunctionResponse: sb.Append("tool ").Append(p.FunctionName).Append(" -> ").Append(Trunc(p.FunctionResponse?.ToJson() ?? "", 300)).Append('\n'); break;
+                        case PartKind.Image: sb.Append("[screenshot]\n"); break;
+                    }
+                }
+            }
+            return sb.ToString();
+        }
+
+        private static string Trunc(string s, int n) => string.IsNullOrEmpty(s) || s.Length <= n ? s : s.Substring(0, n) + "…";
 
         /// <summary>The turns to send to the model (most recent window).</summary>
         public List<ChatContent> Contents()
@@ -102,7 +151,7 @@ namespace Claudio.Memory
                 Directory.CreateDirectory(Path.GetDirectoryName(SessionPath));
                 var turns = new JArray();
                 foreach (var c in _history) turns.Add(SerializeTurn(c));
-                var root = new JObject().Set("sessionId", _sessionId).Set("turns", turns);
+                var root = new JObject().Set("sessionId", _sessionId).Set("summary", RollingSummary ?? "").Set("turns", turns);
                 File.WriteAllText(SessionPath, root.ToJson(true));
             }
             catch (Exception e) { Debug.LogWarning($"[Claudio] memory save failed: {e.Message}"); }
@@ -115,6 +164,7 @@ namespace Claudio.Memory
                 if (!File.Exists(SessionPath)) return;
                 if (!JNode.TryParse(File.ReadAllText(SessionPath), out var root)) return;
                 _history.Clear();
+                RollingSummary = root["summary"].AsString("");
                 var turns = root["turns"];
                 for (int i = 0; i < turns.Count; i++)
                 {

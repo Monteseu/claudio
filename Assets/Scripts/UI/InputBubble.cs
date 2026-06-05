@@ -34,9 +34,10 @@ namespace Claudio.UI
 
         public void Build(Transform canvas, Font font)
         {
-            var panel = UiFactory.Panel("InputBubble", canvas, new Color(0.12f, 0.13f, 0.18f, 0.95f), new Vector2(320, 56));
+            var panel = UiFactory.Panel("InputBubble", canvas, new Color(0, 0, 0, 0), new Vector2(420, 56));
             Root = (RectTransform)panel.transform;
-            _label = UiFactory.Label("Text", panel.transform, font, 20, Color.white, TextAnchor.MiddleLeft);
+            _label = UiFactory.Label("Text", panel.transform, font, 20, Color.white, TextAnchor.MiddleCenter);
+            UiFactory.AddOutline(_label);
             panel.SetActive(false);
         }
 

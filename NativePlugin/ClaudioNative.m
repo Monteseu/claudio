@@ -42,6 +42,11 @@ static BOOL g_dragEnabled = YES;
 
 void Claudio_SetWindowDragEnabled(bool enabled) { g_dragEnabled = enabled ? YES : NO; }
 
+// True while the user is actively dragging the pet window (native drag in progress). Used to
+// drive the "Fly" animation reliably — the Unity mouse delta is unreliable because the window
+// follows the cursor during a drag, so the in-window cursor position barely moves.
+bool Claudio_IsWindowDragging(void) { return g_dragging ? true : false; }
+
 void Claudio_EnableDragWhenUnfocused(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         // Accept the first click on an unfocused window (Unity uses subviews, so swizzle the base class).
@@ -611,4 +616,103 @@ void Claudio_InstallHotkey(void) {
 bool Claudio_ConsumeToggleRequest(void) {
     if (g_toggleRequested) { g_toggleRequested = 0; return true; }
     return false;
+}
+
+#pragma mark - File drag & drop (Finder -> pet)
+
+// Files dropped onto the pet window are collected here; C# polls Claudio_ConsumeDroppedFiles.
+static NSMutableArray<NSString *> *g_droppedFiles = nil;
+static NSObject *g_dropLock = nil;
+static BOOL g_dropInstalled = NO;
+
+// Dragging-destination methods added to the Unity content view's class so Finder drops land.
+static NSDragOperation Claudio_DraggingEnteredIMP(id self, SEL _cmd, id<NSDraggingInfo> sender) {
+    NSLog(@"[Claudio] draggingEntered on %@", [self class]);
+    return NSDragOperationCopy;
+}
+static NSDragOperation Claudio_DraggingUpdatedIMP(id self, SEL _cmd, id<NSDraggingInfo> sender) { return NSDragOperationCopy; }
+static BOOL Claudio_PrepareForDragIMP(id self, SEL _cmd, id<NSDraggingInfo> sender) { return YES; }
+static BOOL Claudio_PerformDragIMP(id self, SEL _cmd, id<NSDraggingInfo> sender) {
+    NSPasteboard *pb = [sender draggingPasteboard];
+    NSArray *urls = [pb readObjectsForClasses:@[[NSURL class]]
+                                      options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
+    NSLog(@"[Claudio] performDragOperation: %lu url(s)", (unsigned long)urls.count);
+    if (urls.count == 0) return NO;
+    @synchronized (g_dropLock) {
+        for (NSURL *u in urls) if (u.path) [g_droppedFiles addObject:u.path];
+    }
+    return YES;
+}
+
+static void Claudio_InstallDragMethods(Class cls); // forward decl
+
+// Register a view (and recursively its subviews) as a file-drop destination.
+static void Claudio_RegisterDropOnView(NSView *v) {
+    if (!v) return;
+    Claudio_InstallDragMethods([v class]);
+    [v registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
+    for (NSView *sub in v.subviews) Claudio_RegisterDropOnView(sub);
+}
+
+// Add the dragging-destination methods to a view's class once (idempotent across calls).
+static void Claudio_InstallDragMethods(Class cls) {
+    if (!cls) return;
+    // "Q@:@" = NSUInteger return (NSDragOperation), self, SEL, id sender. "c@:@" = BOOL return.
+    if (!class_getInstanceMethod(cls, @selector(draggingEntered:)))
+        class_addMethod(cls, @selector(draggingEntered:), (IMP)Claudio_DraggingEnteredIMP, "Q@:@");
+    if (!class_getInstanceMethod(cls, @selector(draggingUpdated:)))
+        class_addMethod(cls, @selector(draggingUpdated:), (IMP)Claudio_DraggingUpdatedIMP, "Q@:@");
+    if (!class_getInstanceMethod(cls, @selector(prepareForDragOperation:)))
+        class_addMethod(cls, @selector(prepareForDragOperation:), (IMP)Claudio_PrepareForDragIMP, "c@:@");
+    if (!class_getInstanceMethod(cls, @selector(performDragOperation:)))
+        class_addMethod(cls, @selector(performDragOperation:), (IMP)Claudio_PerformDragIMP, "c@:@");
+}
+
+// Register EVERY Unity window's content view (and the window itself) as a file-drop destination.
+// Returns how many views were registered.
+static int Claudio_RegisterDropOnAllWindows(void) {
+    int count = 0;
+    for (NSWindow *win in NSApp.windows) {
+        NSView *cv = win.contentView;
+        if (!cv) continue;
+        Claudio_RegisterDropOnView(cv); // contentView + all descendants (Unity's Metal view, etc.)
+        count++;
+    }
+    return count;
+}
+
+// Register the pet window as a file-drop destination. Retries for a few seconds because the
+// NSWindow / content view may not exist yet when Unity first calls this.
+void Claudio_EnableFileDrop(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (g_dropInstalled) return;
+        if (!g_droppedFiles) { g_droppedFiles = [NSMutableArray array]; g_dropLock = [NSObject new]; }
+        int n = Claudio_RegisterDropOnAllWindows();
+        NSLog(@"[Claudio] EnableFileDrop: registered %d window view(s)", n);
+        if (n > 0) { g_dropInstalled = YES; return; }
+        // Retry a few times (window not ready yet).
+        for (int attempt = 1; attempt <= 10; attempt++) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(attempt * 0.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (g_dropInstalled) return;
+                int m = Claudio_RegisterDropOnAllWindows();
+                if (m > 0) { g_dropInstalled = YES; NSLog(@"[Claudio] EnableFileDrop: registered %d window view(s) (retry)", m); }
+            });
+        }
+    });
+}
+
+// Returns a malloc'd JSON array of newly-dropped file paths (free with Claudio_FreeString),
+// or NULL if nothing new. Clears the buffer.
+char *Claudio_ConsumeDroppedFiles(void) {
+    if (!g_droppedFiles) return NULL;
+    char *result = NULL;
+    @synchronized (g_dropLock) {
+        if (g_droppedFiles.count == 0) return NULL;
+        NSData *json = [NSJSONSerialization dataWithJSONObject:g_droppedFiles options:0 error:nil];
+        NSString *s = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+        [g_droppedFiles removeAllObjects];
+        result = Claudio_CopyCString(s ?: @"[]");
+    }
+    return result;
 }

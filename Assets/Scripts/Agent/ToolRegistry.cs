@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Claudio.Diagnostics;
 using Claudio.Gemini;
 using Claudio.Json;
+using Claudio.Memory;
 using Claudio.Native;
 
 namespace Claudio.Agent
@@ -32,6 +33,22 @@ namespace Claudio.Agent
         /// <summary>If set, every captured screenshot is also written here as a PNG.</summary>
         public string ScreenshotDir;
         private int _shotCounter;
+
+        /// <summary>PNG → small grayscale thumbnail (for wait_for_change diffing). Injected by Unity.</summary>
+        public Func<byte[], byte[]> Thumbnail;
+
+        /// <summary>UI grounding call (Gemini). (png, mime, imgW, imgH, description) → normalized 0..1000 point.
+        /// Injected by Unity; powers the high-reliability `click_target` tool.</summary>
+        public Func<byte[], string, int, int, string, Task<GroundResult>> GroundPoint;
+
+        /// <summary>Crop a sub-rect (in displayed-image px, top-left origin) and upscale by `zoom`.
+        /// (png, x, y, w, h, zoom) → (png, outW, outH). Injected by Unity. Enables coarse-to-fine grounding.</summary>
+        public Func<byte[], int, int, int, int, int, (byte[] png, int w, int h)> CropUpscale;
+
+        /// <summary>Durable cross-session memory; the `remember` tool appends to it.</summary>
+        public LongTermMemory LongTerm;
+
+        private byte[] _lastSentThumb; // fingerprint of the last screenshot actually sent
 
         // Coordinate context of the last screenshot the model received. Lets us map a
         // pixel in that image back to a GLOBAL POINT (works for a display OR a window
@@ -133,6 +150,22 @@ namespace Claudio.Agent
             return result;
         }
 
+        private static string ExpandPath(string p)
+        {
+            if (string.IsNullOrEmpty(p)) return p;
+            if (p == "~" || p.StartsWith("~/"))
+                p = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + p.Substring(1);
+            return p;
+        }
+
+        private static double ThumbDiff(byte[] a, byte[] b)
+        {
+            if (a == null || b == null || a.Length == 0 || a.Length != b.Length) return 999;
+            long sum = 0;
+            for (int i = 0; i < a.Length; i++) sum += Math.Abs(a[i] - b[i]);
+            return (double)sum / a.Length;
+        }
+
         // Returns a comma-separated list of missing required args, or null if all present.
         private static string MissingRequired(AgentTool tool, JObject args)
         {
@@ -171,6 +204,17 @@ namespace Claudio.Agent
             _capScale = cap.scale > 0 ? cap.scale : 1.0;
             _imgToSrcX = w > 0 ? (double)cap.widthPx / w : 1.0;
             _imgToSrcY = h > 0 ? (double)cap.heightPx / h : 1.0;
+
+            // Don't re-send a screenshot that's visually identical to the last one we sent —
+            // the model already has it in context. Saves a lot of tokens/latency on re-captures.
+            byte[] thumb = Thumbnail?.Invoke(cap.png);
+            if (_lastSentThumb != null && thumb != null && ThumbDiff(_lastSentThumb, thumb) < 3.0)
+            {
+                resp.Set("image_width", w).Set("image_height", h)
+                    .Set("note", "Screen is unchanged since the last screenshot, so it was not re-sent. Coordinates still refer to that image.");
+                return (resp, null);
+            }
+            if (thumb != null) _lastSentThumb = thumb;
             SaveScreenshot(png);
 
             resp.Set("image_width", w).Set("image_height", h)
@@ -204,6 +248,28 @@ namespace Claudio.Agent
             }
             return best;
         }
+
+        // Capture a display/window, downscale it, and update the coordinate-mapping context so
+        // ImgToPoint works against the returned image. Returns (null,0,0) if capture failed.
+        // Unlike CaptureForModel this never dedups — grounding always needs the real bytes.
+        private (byte[] png, int w, int h) CaptureDisplayed(long windowId, int display)
+        {
+            var cap = windowId > 0 ? _desktop.CaptureWindow(windowId) : _desktop.CaptureScreen(display);
+            if (!cap.IsValid)
+            {
+                _capScale = 1.0; _imgToSrcX = _imgToSrcY = 1.0; _capOriginX = _capOriginY = 0;
+                return (null, 0, 0);
+            }
+            var (png, w, h) = Downscale(cap.png, cap.widthPx, cap.heightPx, MaxEdge);
+            _capOriginX = cap.originX;
+            _capOriginY = cap.originY;
+            _capScale = cap.scale > 0 ? cap.scale : 1.0;
+            _imgToSrcX = w > 0 ? (double)cap.widthPx / w : 1.0;
+            _imgToSrcY = h > 0 ? (double)cap.heightPx / h : 1.0;
+            return (png, w, h);
+        }
+
+        private static int Clamp(int v, int lo, int hi) => v < lo ? lo : (v > hi ? hi : v);
 
         // Map a pixel in the last image the model saw to a global point (top-left origin).
         private void ImgToPoint(double imgX, double imgY, out double x, out double y)
@@ -351,8 +417,76 @@ namespace Claudio.Agent
 
             Add(new AgentTool
             {
+                Name = "click_target",
+                Description = "PREFERRED way to click. Describe WHAT to click in plain words (e.g. \"the 'Penguin' " +
+                    "row in the Hierarchy\", \"the red Send button\") and Claudio locates it visually and clicks it. " +
+                    "Far more reliable than guessing pixel coordinates with `click`. Captures a fresh screenshot " +
+                    "itself, so call it directly — no need to take_screenshot first. If the target isn't on screen, " +
+                    "it returns an error (scroll it into view, then retry). Use `click` only for blank areas with no " +
+                    "describable element.",
+                Parameters = Schema.Object(
+                    ("description", Schema.Prop(Schema.STR, "What to click, described visually and unambiguously."), true),
+                    ("window_id", Schema.Prop(Schema.INT, "Optional: ground within this window (id from list_windows). Default: main display."), false),
+                    ("display", Schema.Prop(Schema.INT, "Optional display index when no window_id (default 0)."), false),
+                    ("button", Schema.Prop(Schema.INT, "0=left (default), 1=right."), false),
+                    ("double", Schema.Prop(Schema.BOOL, "Double-click if true."), false)),
+                ExecuteAsync = async args =>
+                {
+                    string desc = args["description"].AsString("");
+                    if (string.IsNullOrWhiteSpace(desc)) return ToolResult.Error("description is required");
+                    if (GroundPoint == null) return ToolResult.Error("visual grounding unavailable; use click with explicit pixels");
+
+                    long wid = args["window_id"].AsLong(0);
+                    var (png, w, h) = CaptureDisplayed(wid, args["display"].AsInt(0));
+                    if (png == null)
+                        return ToolResult.Error("capture failed (Screen Recording permission, or window has no image).");
+
+                    var g = await GroundPoint(png, "image/png", w, h, desc);
+                    if (g == null || !g.Valid)
+                        return ToolResult.Error($"could not locate \"{desc}\" on screen" +
+                            (string.IsNullOrEmpty(g?.Error) ? "" : $" ({g.Error})") +
+                            ". Scroll it into view (or focus the right window) and retry, or use click with explicit pixels.");
+
+                    double imgX = g.NormX / 1000.0 * w;
+                    double imgY = g.NormY / 1000.0 * h;
+
+                    // Coarse-to-fine: crop a region around the coarse hit, upscale, and re-ground for
+                    // sub-row precision on dense UIs (Unity panels, file lists, etc.).
+                    if (CropUpscale != null)
+                    {
+                        int cw = Math.Max(60, w / 4), ch = Math.Max(60, h / 4);
+                        int cx = Clamp((int)imgX - cw / 2, 0, Math.Max(0, w - cw));
+                        int cy = Clamp((int)imgY - ch / 2, 0, Math.Max(0, h - ch));
+                        const int zoom = 4;
+                        var (zpng, zw, zh) = CropUpscale(png, cx, cy, cw, ch, zoom);
+                        if (zpng != null && zw > 0 && zh > 0)
+                        {
+                            var g2 = await GroundPoint(zpng, "image/png", zw, zh, desc);
+                            if (g2 != null && g2.Valid)
+                            {
+                                imgX = cx + (g2.NormX / 1000.0 * zw) / zoom;
+                                imgY = cy + (g2.NormY / 1000.0 * zh) / zoom;
+                            }
+                        }
+                    }
+
+                    ImgToPoint(imgX, imgY, out var gx, out var gy);
+                    int clicks = args["double"].AsBool(false) ? 2 : 1;
+                    _desktop.MouseMove(gx, gy);
+                    _desktop.Click(gx, gy, args["button"].AsInt(0), clicks);
+                    ClaudioLog.Log("tool", $"click_target \"{desc}\" -> img({imgX:0},{imgY:0}) pt({gx:0},{gy:0})");
+                    return ToolResult.Data(new JObject()
+                        .Set("result", "clicked")
+                        .Set("target", string.IsNullOrEmpty(g.Label) ? desc : g.Label)
+                        .Set("image_x", Math.Round(imgX)).Set("image_y", Math.Round(imgY)));
+                }
+            });
+
+            Add(new AgentTool
+            {
                 Name = "click",
-                Description = "Click at image pixel (x, y). button 0=left, 1=right. Set double=true for a double-click.",
+                Description = "Click at an exact image pixel (x, y). Prefer click_target (describe what to click) — " +
+                    "use this only when you must click a precise blank coordinate. button 0=left, 1=right. double=true for double-click.",
                 Parameters = Schema.Object(
                     ("x", Schema.Prop(Schema.NUM, "Pixel X in the last screenshot."), true),
                     ("y", Schema.Prop(Schema.NUM, "Pixel Y in the last screenshot."), true),
@@ -485,6 +619,100 @@ namespace Claudio.Agent
 
             Add(new AgentTool
             {
+                Name = "read_clipboard",
+                Description = "Read the current text contents of the system clipboard.",
+                Parameters = Schema.Object(),
+                ExecuteAsync = _ => Task.FromResult(ToolResult.Data(new JObject().Set("text", _desktop.ReadClipboard() ?? "")))
+            });
+
+            Add(new AgentTool
+            {
+                Name = "write_clipboard",
+                Description = "Put text onto the system clipboard (so the user can paste it).",
+                Parameters = Schema.Object(("text", Schema.Prop(Schema.STR, "Text to copy."), true)),
+                ExecuteAsync = args => { _desktop.WriteClipboard(args["text"].AsString("")); return Task.FromResult(ToolResult.Ok("copied")); }
+            });
+
+            Add(new AgentTool
+            {
+                Name = "read_file",
+                Description = "Read a text file from disk (supports '~'). Returns up to ~8000 chars.",
+                Parameters = Schema.Object(("path", Schema.Prop(Schema.STR, "Absolute or ~-relative file path."), true)),
+                ExecuteAsync = args =>
+                {
+                    try
+                    {
+                        string path = ExpandPath(args["path"].AsString(""));
+                        if (!File.Exists(path)) return Task.FromResult(ToolResult.Error("file not found: " + path));
+                        string text = File.ReadAllText(path);
+                        var o = new JObject().Set("path", path);
+                        if (text.Length > 8000) { o.Set("content", text.Substring(0, 8000)).Set("truncated", true); }
+                        else o.Set("content", text);
+                        return Task.FromResult(ToolResult.Data(o));
+                    }
+                    catch (Exception e) { return Task.FromResult(ToolResult.Error(e.Message)); }
+                }
+            });
+
+            Add(new AgentTool
+            {
+                Name = "list_dir",
+                Description = "List the files and folders in a directory (supports '~').",
+                Parameters = Schema.Object(("path", Schema.Prop(Schema.STR, "Directory path."), true)),
+                ExecuteAsync = args =>
+                {
+                    try
+                    {
+                        string path = ExpandPath(args["path"].AsString(""));
+                        if (!Directory.Exists(path)) return Task.FromResult(ToolResult.Error("directory not found: " + path));
+                        var entries = new JArray();
+                        foreach (var d in Directory.GetDirectories(path)) { if (entries.Count >= 200) break; entries.Add(Path.GetFileName(d) + "/"); }
+                        foreach (var f in Directory.GetFiles(path)) { if (entries.Count >= 200) break; entries.Add(Path.GetFileName(f)); }
+                        return Task.FromResult(ToolResult.Data(new JObject().Set("path", path).Set("entries", entries)));
+                    }
+                    catch (Exception e) { return Task.FromResult(ToolResult.Error(e.Message)); }
+                }
+            });
+
+            Add(new AgentTool
+            {
+                Name = "open_path",
+                Description = "Open a file, folder, or URL in its default application / Finder.",
+                Parameters = Schema.Object(("path", Schema.Prop(Schema.STR, "File path, folder, or URL."), true)),
+                ExecuteAsync = args => { _desktop.OpenPath(ExpandPath(args["path"].AsString(""))); return Task.FromResult(ToolResult.Ok("opened")); }
+            });
+
+            Add(new AgentTool
+            {
+                Name = "wait_for_change",
+                Description = "Wait until the screen visibly changes (e.g. after clicking, for a page to load), up to a timeout. Better than a fixed wait.",
+                Parameters = Schema.Object(("timeout_ms", Schema.Prop(Schema.INT, "Max wait in ms (default 5000)."), false)),
+                ExecuteAsync = async args =>
+                {
+                    int timeout = Math.Clamp(args["timeout_ms"].AsInt(5000), 500, 15000);
+                    if (Thumbnail == null) { await Task.Delay(timeout); return ToolResult.Ok($"waited {timeout}ms"); }
+                    byte[] baseT = Thumbnail(_desktop.CaptureScreen(0).png);
+                    int elapsed = 0;
+                    while (elapsed < timeout)
+                    {
+                        await Task.Delay(400); elapsed += 400;
+                        byte[] t = Thumbnail(_desktop.CaptureScreen(0).png);
+                        if (ThumbDiff(baseT, t) > 6.0) return ToolResult.Ok($"screen changed after ~{elapsed}ms");
+                    }
+                    return ToolResult.Ok($"no significant change after {timeout}ms");
+                }
+            });
+
+            Add(new AgentTool
+            {
+                Name = "remember",
+                Description = "Save a short, durable fact or preference about the user to long-term memory (persists across sessions). Use sparingly for genuinely useful, lasting info.",
+                Parameters = Schema.Object(("fact", Schema.Prop(Schema.STR, "A concise fact to remember, e.g. 'Prefers replies in Spanish'."), true)),
+                ExecuteAsync = args => { LongTerm?.Add(args["fact"].AsString("")); return Task.FromResult(ToolResult.Ok("remembered")); }
+            });
+
+            Add(new AgentTool
+            {
                 Name = "wait",
                 Description = "Wait for the UI to settle. Provide milliseconds (max 5000).",
                 Parameters = Schema.Object(
@@ -504,6 +732,17 @@ namespace Claudio.Agent
                 Parameters = Schema.Object(
                     ("summary", Schema.Prop(Schema.STR, "Short summary of the result."), true)),
                 ExecuteAsync = args => Task.FromResult(ToolResult.Finish(args["summary"].AsString("Done.")))
+            });
+
+            Add(new AgentTool
+            {
+                Name = "keep_watching",
+                Description = "WATCHER MODE ONLY: call this when the condition you are watching for is NOT yet met. " +
+                    "It ends this check without acting; you'll be asked again at the next interval. Give a brief reason " +
+                    "for what you observed. Do NOT perform the action and do NOT also call finish.",
+                Parameters = Schema.Object(
+                    ("reason", Schema.Prop(Schema.STR, "One line: what you observed / why it's not met yet."), false)),
+                ExecuteAsync = args => Task.FromResult(ToolResult.KeepWatching(args["reason"].AsString("")))
             });
         }
 

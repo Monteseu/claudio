@@ -50,8 +50,22 @@ namespace Claudio.Mcp
             bool ok = await client.StartAsync(command, args.ToArray(), env);
             if (!ok) { OnServerFailed?.Invoke(key, "failed to start/handshake — check command path, tokens, and Get Log."); return; }
 
+            // Optional allow-list: register only these tools from the server. Servers like Notion
+            // expose ~19 tools; every schema is sent on EVERY model call, so trimming to the ones
+            // we actually use cuts token cost and latency a lot. Matching is case-insensitive and
+            // ignores a leading "API-" prefix so config can say "post-search" or "API-post-search".
+            HashSet<string> allow = null;
+            if (def["tools"] is JArray allowArr && allowArr.Count > 0)
+            {
+                allow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < allowArr.Count; i++) allow.Add(NormalizeToolKey(allowArr[i].AsString("")));
+            }
+
+            int registered = 0, skipped = 0;
             foreach (var t in client.Tools)
             {
+                if (allow != null && !allow.Contains(NormalizeToolKey(t.name))) { skipped++; continue; }
+                registered++;
                 string toolName = Sanitize($"{key}_{t.name}");
                 string original = t.name;
                 var schema = GeminiSchema.Convert(t.inputSchema);
@@ -63,15 +77,28 @@ namespace Claudio.Mcp
                     ExecuteAsync = async a =>
                     {
                         string r = await client.CallToolAsync(original, a);
-                        return r != null && r.StartsWith("ERROR")
-                            ? ToolResult.Error(r)
-                            : ToolResult.Data(new JObject().Set("result", r ?? ""));
+                        if (r != null && r.StartsWith("ERROR")) return ToolResult.Error(r);
+                        // Cap huge results (e.g. Slack channel CSVs) to keep token cost down.
+                        const int maxChars = 6000;
+                        if (r != null && r.Length > maxChars)
+                            r = r.Substring(0, maxChars) + $"\n…[truncated {r.Length - maxChars} more chars; refine the query or use a smaller limit]";
+                        return ToolResult.Data(new JObject().Set("result", r ?? ""));
                     }
                 });
             }
             // Optional free-text usage hint from config, surfaced in the system prompt.
             registry.AddIntegrationHint(def["hint"].AsString(""));
-            OnServerReady?.Invoke(key, client.Tools.Count);
+            if (allow != null)
+                ClaudioLog.Log("mcp", $"{key}: registered {registered} tool(s), skipped {skipped} via allow-list.");
+            OnServerReady?.Invoke(key, registered);
+        }
+
+        // Normalize an MCP tool name for allow-list matching: lower-case, strip a leading "API-".
+        private static string NormalizeToolKey(string name)
+        {
+            string s = (name ?? "").Trim();
+            if (s.StartsWith("API-", StringComparison.OrdinalIgnoreCase)) s = s.Substring(4);
+            return s.ToLowerInvariant();
         }
 
         // Gemini function names allow [A-Za-z0-9_.-]; replace anything else with '_'.

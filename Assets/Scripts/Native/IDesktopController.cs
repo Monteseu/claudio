@@ -44,10 +44,27 @@ namespace Claudio.Native
         void TypeText(string text);
         void PressKeys(string combo);
         void Speak(string text);   // text-to-speech (the pet's voice)
+        void SetVoiceSettings(string voice, int rate); // macOS `say` voice + words/min (0 = default)
+
+        // Clipboard + files
+        string ReadClipboard();
+        void WriteClipboard(string text);
+        void OpenPath(string path); // open a file/folder/URL in its default app / Finder
+        string PickFolder(string prompt); // native "choose folder" dialog; "" if cancelled
+        string[] PickFiles(string prompt); // native "choose file" dialog (multi-select); empty if cancelled
+        string PromptText(string title, string defaultAnswer); // native text-input dialog; "" if cancelled
+        string ChooseFromList(string prompt, string[] items, string defaultItem); // native picker; "" if cancelled
+        bool Confirm(string message, string okLabel); // native yes/no; true if the OK button was pressed
+        void Notify(string title, string message); // post a macOS notification
 
         // Let the pet window be dragged without first clicking to focus it.
         void EnableDragWhenUnfocused();
         void SetWindowDragEnabled(bool enabled); // disable while a UI panel is open
+        bool IsWindowDragging();                 // true while the pet window is being dragged
+
+        // File drag & drop: let the user drop files onto the pet window.
+        void EnableFileDrop();
+        string[] ConsumeDroppedFiles(); // newly dropped file paths since the last call (may be empty)
 
         // Menu-bar item + global hotkey (show/hide)
         void InstallStatusItem();

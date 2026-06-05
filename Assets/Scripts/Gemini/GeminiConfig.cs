@@ -25,6 +25,22 @@ namespace Claudio.Gemini
         public int requestTimeoutSeconds = 120;
         public float textScale = 1.0f;         // UI font multiplier (input/output bubbles)
         public float petScale = 1.0f;          // pet size multiplier
+        public string ttsVoice = "";           // macOS `say` voice name; empty = system default
+        public int ttsRate = 0;                // speaking rate (words/min); 0 = default
+
+        // Claude Code "brain" mode (drive the `claude` CLI from the pet).
+        public bool useClaudeCode = false;     // route prompts to Claude Code instead of the Gemini agent
+        public string claudeWorkspace = "";    // working directory for the Claude Code session
+        public string claudePath = "";         // path to the `claude` binary; empty = auto-detect
+
+        // Slack DM announcer: poll unread DMs and speak new ones aloud.
+        public bool announceSlackDms = false;
+        public int slackDmPollSeconds = 60;    // gentle by default (xoxp does ~1 API call/channel)
+
+        // Reactive mode: glance at the screen on a random interval and proactively offer help.
+        public bool reactiveMode = false;
+        public int reactiveMinSeconds = 15;
+        public int reactiveMaxSeconds = 30;
 
         // Raw MCP server definitions (Claude-Desktop-style). Kept as a JSON object so we can
         // round-trip it untouched; parsed by McpManager. Example:
@@ -65,6 +81,16 @@ namespace Claudio.Gemini
                 cfg.requestTimeoutSeconds = n["requestTimeoutSeconds"].AsInt(cfg.requestTimeoutSeconds);
                 cfg.textScale = UnityEngine.Mathf.Clamp((float)n["textScale"].AsDouble(cfg.textScale), 0.6f, 2.5f);
                 cfg.petScale = UnityEngine.Mathf.Clamp((float)n["petScale"].AsDouble(cfg.petScale), 0.3f, 3f);
+                cfg.ttsVoice = n["ttsVoice"].AsString(cfg.ttsVoice);
+                cfg.ttsRate = n["ttsRate"].AsInt(cfg.ttsRate);
+                cfg.useClaudeCode = n["useClaudeCode"].AsBool(cfg.useClaudeCode);
+                cfg.claudeWorkspace = n["claudeWorkspace"].AsString(cfg.claudeWorkspace);
+                cfg.claudePath = n["claudePath"].AsString(cfg.claudePath);
+                cfg.announceSlackDms = n["announceSlackDms"].AsBool(cfg.announceSlackDms);
+                cfg.slackDmPollSeconds = n["slackDmPollSeconds"].AsInt(cfg.slackDmPollSeconds);
+                cfg.reactiveMode = n["reactiveMode"].AsBool(cfg.reactiveMode);
+                cfg.reactiveMinSeconds = n["reactiveMinSeconds"].AsInt(cfg.reactiveMinSeconds);
+                cfg.reactiveMaxSeconds = n["reactiveMaxSeconds"].AsInt(cfg.reactiveMaxSeconds);
                 cfg.mcpServers = n["mcpServers"] as JObject;
             }
             else
@@ -95,7 +121,17 @@ namespace Claudio.Gemini
                     .Set("screenshotMaxEdge", screenshotMaxEdge)
                     .Set("requestTimeoutSeconds", requestTimeoutSeconds)
                     .Set("textScale", textScale)
-                    .Set("petScale", petScale);
+                    .Set("petScale", petScale)
+                    .Set("ttsVoice", ttsVoice)
+                    .Set("ttsRate", ttsRate)
+                    .Set("useClaudeCode", useClaudeCode)
+                    .Set("claudeWorkspace", claudeWorkspace)
+                    .Set("claudePath", claudePath)
+                    .Set("announceSlackDms", announceSlackDms)
+                    .Set("slackDmPollSeconds", slackDmPollSeconds)
+                    .Set("reactiveMode", reactiveMode)
+                    .Set("reactiveMinSeconds", reactiveMinSeconds)
+                    .Set("reactiveMaxSeconds", reactiveMaxSeconds);
                 if (mcpServers != null) o.Set("mcpServers", mcpServers); // round-trip untouched
                 File.WriteAllText(ConfigPath, o.ToJson(true));
             }

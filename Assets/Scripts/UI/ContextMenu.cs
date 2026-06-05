@@ -31,18 +31,43 @@ namespace Claudio.UI
 
         private class Row { public RectTransform rect; public Image bg; public Action action; }
         private readonly List<Row> _rows = new List<Row>();
+        private GameObject _panel;
+        private Font _font;
+        private float _width = Width;
 
         public void Build(Transform canvas, Font font, List<(string label, Action action)> items)
         {
-            float height = items.Count * RowHeight + Pad * 2;
-            var panel = UiFactory.Panel("ContextMenu", canvas, BgColor, new Vector2(Width, height));
-            Root = (RectTransform)panel.transform;
+            _font = font;
+            _panel = UiFactory.Panel("ContextMenu", canvas, BgColor, new Vector2(Width, RowHeight + Pad * 2));
+            Root = (RectTransform)_panel.transform;
             Root.pivot = new Vector2(0f, 1f); // position by top-left corner
+            BuildRows(items);
+            _panel.SetActive(false);
+        }
+
+        /// <summary>Replace the menu's items (e.g. a dynamic session list). Width auto-fits labels.</summary>
+        public void Rebuild(List<(string label, Action action)> items)
+        {
+            if (_panel == null) return;
+            foreach (var r in _rows) if (r.rect != null) Destroy(r.rect.gameObject);
+            _rows.Clear();
+            BuildRows(items);
+        }
+
+        private void BuildRows(List<(string label, Action action)> items)
+        {
+            // Auto-fit width to the longest label so long session names aren't clipped.
+            float maxLen = 0f;
+            foreach (var it in items) maxLen = Mathf.Max(maxLen, it.label != null ? it.label.Length : 0);
+            _width = Mathf.Clamp(maxLen * 8f + 28f, Width, 460f);
+
+            float height = items.Count * RowHeight + Pad * 2;
+            Root.sizeDelta = new Vector2(_width, height);
 
             for (int i = 0; i < items.Count; i++)
             {
                 var rowGo = new GameObject("Row" + i, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-                rowGo.transform.SetParent(panel.transform, false);
+                rowGo.transform.SetParent(_panel.transform, false);
                 var rrt = (RectTransform)rowGo.transform;
                 rrt.anchorMin = new Vector2(0f, 1f);
                 rrt.anchorMax = new Vector2(1f, 1f);
@@ -53,13 +78,12 @@ namespace Claudio.UI
                 bg.color = RowIdle;
                 bg.raycastTarget = false;
 
-                var label = UiFactory.Label("Text", rowGo.transform, font, 15, Color.white, TextAnchor.MiddleLeft);
+                var label = UiFactory.Label("Text", rowGo.transform, _font, 15, Color.white, TextAnchor.MiddleLeft);
                 label.text = "  " + items[i].label;
+                label.horizontalOverflow = HorizontalWrapMode.Overflow;
 
                 _rows.Add(new Row { rect = rrt, bg = bg, action = items[i].action });
             }
-
-            panel.SetActive(false);
         }
 
         public void Open(Vector2 screenPos)

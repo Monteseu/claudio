@@ -14,6 +14,7 @@ namespace Claudio.UI
         public RectTransform Root { get; private set; }
         private ScrollRect _scroll;
         private RectTransform _content;
+        private Image _viewportImg;
         private Text _label;
         private readonly List<string> _lines = new List<string>();
         private int _maxLines = 40;
@@ -21,14 +22,39 @@ namespace Claudio.UI
         private bool _working;
 
         private const float Width = 380f;
-        private const float Pad = 10f;
-        private const float MinHeight = 40f;
+        private const float Pad = 14f;
+        private const float MinHeight = 44f;
         private const float MaxHeight = 340f;
+        private static readonly Color BubbleFill = new Color(0.11f, 0.12f, 0.16f, 0.93f);
 
         public void Build(Transform canvas, Font font)
         {
-            var panel = UiFactory.Panel("ThoughtBubble", canvas, new Color(0.08f, 0.09f, 0.12f, 0.94f), new Vector2(Width, MinHeight));
+            var panel = UiFactory.Panel("ThoughtBubble", canvas, new Color(0, 0, 0, 0), new Vector2(Width, MinHeight));
             Root = (RectTransform)panel.transform;
+
+            // Speech-bubble background (rounded 9-slice sprite) + downward tail toward the pet.
+            // Created first so they render behind the text. The opaque-ish fill also makes the
+            // transparent window capture the wheel across the whole bubble (scroll works anywhere).
+            var bgGo = new GameObject("BubbleBg", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+            bgGo.transform.SetParent(panel.transform, false);
+            var bgrt = (RectTransform)bgGo.transform;
+            bgrt.anchorMin = Vector2.zero; bgrt.anchorMax = Vector2.one; bgrt.offsetMin = Vector2.zero; bgrt.offsetMax = Vector2.zero;
+            var bgImg = bgGo.GetComponent<Image>();
+            bgImg.sprite = SpriteFactory.RoundedRect(40, 14);
+            bgImg.type = Image.Type.Sliced;
+            bgImg.color = BubbleFill;
+            bgImg.raycastTarget = true; // capture the scroll wheel over the whole bubble
+
+            var tailGo = new GameObject("Tail", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+            tailGo.transform.SetParent(panel.transform, false);
+            var trt = (RectTransform)tailGo.transform;
+            trt.anchorMin = new Vector2(0.5f, 0f); trt.anchorMax = new Vector2(0.5f, 0f); trt.pivot = new Vector2(0.5f, 1f);
+            trt.sizeDelta = new Vector2(24, 14); trt.anchoredPosition = new Vector2(0f, 2f); // overlap the bottom edge a touch
+            var tailImg = tailGo.GetComponent<Image>();
+            tailImg.sprite = SpriteFactory.DownTriangle(24, 14);
+            tailImg.color = BubbleFill;
+            tailImg.raycastTarget = false;
+
             _scroll = panel.AddComponent<ScrollRect>();
 
             // Viewport (masks content, also the raycast target so the wheel scrolls it).
@@ -37,7 +63,9 @@ namespace Claudio.UI
             var vp = (RectTransform)vpGo.transform;
             vp.anchorMin = Vector2.zero; vp.anchorMax = Vector2.one;
             vp.offsetMin = new Vector2(Pad, Pad); vp.offsetMax = new Vector2(-Pad, -Pad);
-            vpGo.GetComponent<Image>().color = new Color(0, 0, 0, 0); // transparent but raycastable
+            _viewportImg = vpGo.GetComponent<Image>();
+            _viewportImg.color = new Color(0, 0, 0, 0); // transparent; gets a faint scrim only when scrollable
+            _viewportImg.raycastTarget = true;          // so the EventSystem routes the wheel to the ScrollRect
 
             // Content holds the text, top-anchored, height grows with text.
             var contentGo = new GameObject("Content", typeof(RectTransform), typeof(CanvasRenderer), typeof(Text));
@@ -52,6 +80,7 @@ namespace Claudio.UI
             _label.horizontalOverflow = HorizontalWrapMode.Wrap;
             _label.verticalOverflow = VerticalWrapMode.Overflow;
             _label.supportRichText = true; _label.raycastTarget = false;
+            UiFactory.AddOutline(_label);
 
             _scroll.viewport = vp;
             _scroll.content = _content;
@@ -104,6 +133,7 @@ namespace Claudio.UI
         {
             _lines.Clear();
             if (_label != null) _label.text = "";
+            if (_viewportImg != null) _viewportImg.color = new Color(0f, 0f, 0f, 0f); // back to fully transparent
             if (Root != null) { Root.sizeDelta = new Vector2(Width, MinHeight); Root.gameObject.SetActive(false); }
         }
 

@@ -27,6 +27,9 @@ namespace Claudio.UI
         public Action OnDoubleClick;
         public Action OnRightClick;
 
+        /// <summary>True while the left button is held and the pointer has moved (i.e. dragging the pet).</summary>
+        public bool IsDragging => _down && _moved;
+
         /// <summary>When this returns true at press time, the click is not treated as a pet tap
         /// (e.g. while a context menu is open and consuming the click itself).</summary>
         public Func<bool> BlockTaps;
