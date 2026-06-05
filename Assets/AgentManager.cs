@@ -519,11 +519,22 @@ public class AgentManager : MonoBehaviour, IAgentObserver
             ClearAttachments();
         }
 
-        // Capture the initial screen; this also sets the coordinate ratio for tools.
-        var (_, image) = _tools.CaptureForModel(captureDisplayIndex);
+        // Capture ALL active displays for the first turn (one image per monitor); this also sets
+        // the coordinate context to the main display.
+        var (_, displayImgs) = _tools.CaptureAllForModel();
+        if (displayImgs != null && displayImgs.Count > 0)
+        {
+            var parts = new List<ChatPart>();
+            parts.Add(ChatPart.MakeText(displayImgs.Count > 1
+                ? $"Here are my {displayImgs.Count} screens (display 0…{displayImgs.Count - 1}, in order):"
+                : "Here is my screen:"));
+            foreach (var im in displayImgs) parts.Add(ChatPart.MakeImage(im));
+            if (attachParts != null) parts.AddRange(attachParts);
+            attachParts = parts;
+        }
 
         _cts = new CancellationTokenSource();
-        _ = _loop.RunAsync(text, image, this, _cts.Token, attachParts);
+        _ = _loop.RunAsync(text, null, this, _cts.Token, attachParts);
         return true;
     }
 
@@ -911,18 +922,30 @@ public class AgentManager : MonoBehaviour, IAgentObserver
         "useful comes to mind, stay completely silent (do not speak). Then call `finish`. Do NOT click, type, open apps, " +
         "scroll, or take ANY action — only observe and optionally speak. Never be repetitive, obvious, or annoying.";
 
-    // True if the screen changed enough since the last reactive glance to be worth commenting on.
+    // True if ANY display changed enough since the last reactive glance to be worth commenting on.
     private bool ScreenChangedForReactive()
     {
         try
         {
-            var cap = _desktop.CaptureScreen(captureDisplayIndex);
-            if (cap.png == null || cap.png.Length == 0) return true; // can't tell → allow
-            byte[] thumb = ScreenThumbnail(cap.png);
-            if (thumb == null) return true;
+            var displays = _desktop.GetDisplays();
+            int count = Mathf.Max(1, displays != null ? displays.Count : 1);
+            var parts = new List<byte[]>();
+            for (int i = 0; i < count; i++)
+            {
+                var cap = _desktop.CaptureScreen(i);
+                if (cap.png == null || cap.png.Length == 0) continue;
+                var t = ScreenThumbnail(cap.png);
+                if (t != null) parts.Add(t);
+            }
+            if (parts.Count == 0) return true; // can't tell → allow
+
+            int total = 0; foreach (var t in parts) total += t.Length;
+            var thumb = new byte[total]; int o = 0;
+            foreach (var t in parts) { System.Array.Copy(t, 0, thumb, o, t.Length); o += t.Length; }
+
             byte[] prev = _lastReactiveThumb;
             _lastReactiveThumb = thumb;
-            if (prev == null || prev.Length != thumb.Length) return true;
+            if (prev == null || prev.Length != thumb.Length) return true; // first run or monitor count changed
             long sum = 0;
             for (int i = 0; i < thumb.Length; i++) sum += System.Math.Abs(thumb[i] - prev[i]);
             return (sum / (double)thumb.Length) > 6.0; // mean abs grayscale diff (0..255)

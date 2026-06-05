@@ -9,6 +9,7 @@ namespace Claudio.Agent
     {
         public JObject Response;        // functionResponse.response payload
         public byte[] Image;            // optional screenshot to attach in the same turn
+        public System.Collections.Generic.List<byte[]> Images; // optional multiple images (e.g. one per display)
         public bool IsFinish;           // true when the 'finish' tool was called
         public bool Watching;           // true when 'keep_watching' ended the run (watcher: not met yet)
         public string FinishSummary;
@@ -24,6 +25,9 @@ namespace Claudio.Agent
 
         public static ToolResult WithImage(JObject o, byte[] image)
             => new ToolResult { Response = o ?? new JObject(), Image = image };
+
+        public static ToolResult WithImages(JObject o, System.Collections.Generic.List<byte[]> images)
+            => new ToolResult { Response = o ?? new JObject(), Images = images };
 
         public static ToolResult Finish(string summary)
             => new ToolResult { IsFinish = true, FinishSummary = summary, Response = new JObject().Set("result", "finished") };

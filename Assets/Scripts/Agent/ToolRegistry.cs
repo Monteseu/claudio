@@ -190,6 +190,55 @@ namespace Claudio.Agent
         public (JObject response, byte[] image) CaptureWindowForModel(long windowId)
             => BuildCapture(_desktop.CaptureWindow(windowId), new JObject().Set("source", $"window {windowId}"));
 
+        // Make this capture the active coordinate context (so click/drag map correctly to it).
+        private void SetContext(ScreenCapture cap, int w, int h)
+        {
+            _capOriginX = cap.originX;
+            _capOriginY = cap.originY;
+            _capScale = cap.scale > 0 ? cap.scale : 1.0;
+            _imgToSrcX = w > 0 ? (double)cap.widthPx / w : 1.0;
+            _imgToSrcY = h > 0 ? (double)cap.heightPx / h : 1.0;
+        }
+
+        // Capture EVERY active display and return one image per display (in index order). Sets the
+        // coordinate context to the main display (0); to click on another display, take_screenshot
+        // that display index first, then click. Falls back to a single capture for one-monitor setups.
+        public (JObject response, System.Collections.Generic.List<byte[]> images) CaptureAllForModel()
+        {
+            var displays = _desktop.GetDisplays();
+            int count = displays != null ? displays.Count : 0;
+            var images = new System.Collections.Generic.List<byte[]>();
+            if (count <= 1)
+            {
+                var (resp1, img1) = CaptureForModel(0);
+                if (img1 != null) images.Add(img1);
+                return (resp1, images);
+            }
+
+            var labels = new System.Collections.Generic.List<string>();
+            ScreenCapture firstValid = default; int firstW = 0, firstH = 0; bool haveFirst = false;
+            for (int i = 0; i < count; i++)
+            {
+                var cap = _desktop.CaptureScreen(i);
+                if (!cap.IsValid) continue;
+                var (png, w, h) = Downscale(cap.png, cap.widthPx, cap.heightPx, MaxEdge);
+                images.Add(png);
+                labels.Add($"display {i} ({w}x{h})");
+                SaveScreenshot(png);
+                if (!haveFirst) { firstValid = cap; firstW = w; firstH = h; haveFirst = true; }
+            }
+
+            var resp = new JObject();
+            if (images.Count == 0) { resp.Set("error", "capture failed (Screen Recording permission?)."); return (resp, images); }
+            if (haveFirst) SetContext(firstValid, firstW, firstH); // default click target = main display
+
+            resp.Set("source", $"{images.Count} displays")
+                .Set("note", $"Captured {images.Count} screens — the attached images are, in order: {string.Join(", ", labels)}. " +
+                    "Click/drag coordinates are pixels within a SINGLE display's image and currently map to display 0. " +
+                    "To act on another display, call take_screenshot with that display's index first, then click.");
+            return (resp, images);
+        }
+
         private (JObject response, byte[] image) BuildCapture(ScreenCapture cap, JObject resp)
         {
             if (!cap.IsValid)
@@ -199,11 +248,7 @@ namespace Claudio.Agent
                 return (resp, null);
             }
             var (png, w, h) = Downscale(cap.png, cap.widthPx, cap.heightPx, MaxEdge);
-            _capOriginX = cap.originX;
-            _capOriginY = cap.originY;
-            _capScale = cap.scale > 0 ? cap.scale : 1.0;
-            _imgToSrcX = w > 0 ? (double)cap.widthPx / w : 1.0;
-            _imgToSrcY = h > 0 ? (double)cap.heightPx / h : 1.0;
+            SetContext(cap, w, h);
 
             // Don't re-send a screenshot that's visually identical to the last one we sent —
             // the model already has it in context. Saves a lot of tokens/latency on re-captures.
@@ -285,16 +330,28 @@ namespace Claudio.Agent
             Add(new AgentTool
             {
                 Name = "take_screenshot",
-                Description = "See the screen. With no args, captures the main display (only the CURRENTLY VISIBLE desktop/Space). " +
-                    "If the app you need isn't visible (it may be on another desktop/Space or monitor), pass window_id from list_windows to capture that window directly.",
+                Description = "See the screen. With NO args, captures EVERY active display (one image per monitor, in order) — " +
+                    "use this to see everything. Pass `display` to capture just one monitor (and make it the click target). " +
+                    "Pass `window_id` from list_windows to capture a specific window directly (works across Spaces/monitors). " +
+                    "Only the currently-visible desktop/Space is captured per display.",
                 Parameters = Schema.Object(
                     ("window_id", Schema.Prop(Schema.INT, "Capture this specific window (id from list_windows). Works across Spaces/monitors."), false),
-                    ("display", Schema.Prop(Schema.INT, "Else, which display to capture (default 0 = main)."), false)),
+                    ("display", Schema.Prop(Schema.INT, "Capture just this display index (0 = main). Omit to capture all displays."), false)),
                 ExecuteAsync = args =>
                 {
                     long wid = args["window_id"].AsLong(0);
-                    var (resp, img) = wid > 0 ? CaptureWindowForModel(wid) : CaptureForModel(args["display"].AsInt(0));
-                    return Task.FromResult(ToolResult.WithImage(resp, img));
+                    if (wid > 0)
+                    {
+                        var (wresp, wimg) = CaptureWindowForModel(wid);
+                        return Task.FromResult(ToolResult.WithImage(wresp, wimg));
+                    }
+                    if (args.Has("display"))
+                    {
+                        var (dresp, dimg) = CaptureForModel(args["display"].AsInt(0));
+                        return Task.FromResult(ToolResult.WithImage(dresp, dimg));
+                    }
+                    var (resp, imgs) = CaptureAllForModel();
+                    return Task.FromResult(ToolResult.WithImages(resp, imgs));
                 }
             });
 

@@ -145,6 +145,8 @@ namespace Claudio.Agent
                         toolTurn.Add(ChatPart.MakeFunctionResponse(call.FunctionName, result.Response));
                         if (result.Image != null && result.Image.Length > 0)
                             toolTurn.Add(ChatPart.MakeImage(result.Image));
+                        if (result.Images != null)
+                            foreach (var im in result.Images) if (im != null && im.Length > 0) toolTurn.Add(ChatPart.MakeImage(im));
 
                         obs.OnToolResult(call.FunctionName, result);
                         if (result.IsFinish) { finishRequested = true; finishSummary = result.FinishSummary; if (result.Watching) watchContinue = true; }
@@ -267,7 +269,9 @@ You can also just talk. You have a `speak` tool (your voice). Many requests don'
 Guidelines:
 - If a dedicated tool exists for the target app (e.g. tools prefixed `slack_…` from a Slack integration), STRONGLY prefer it over screenshots/clicking — it's faster and more reliable. Read/post via those API tools directly. Only fall back to screen control if no such tool fits.
 - You are given a screenshot with the user's request. Use `take_screenshot` whenever you need to see the current state (e.g. after opening an app or before clicking).
-- A plain `take_screenshot` only shows the CURRENTLY VISIBLE desktop, which is often empty (apps live on other Spaces/monitors). To SEE a specific app, the reliable path is: `list_windows` → `focus_window(pid)`. focus_window RETURNS an image of that app's window captured directly, even across Spaces — so you don't need a display screenshot at all to read an app.
+- A plain `take_screenshot` (no args) captures EVERY monitor — you may receive several images, one per display, in index order (display 0 = main). Each only shows the CURRENTLY VISIBLE desktop on that monitor.
+- Click/drag coordinates target ONE display at a time and default to display 0. To click on a NON-main monitor, call `take_screenshot(display=N)` for that monitor first (this makes it the click target), then click.
+- If a specific app isn't visible on any monitor (it may be on another Space), the reliable path is: `list_windows` → `focus_window(pid)`. focus_window RETURNS an image of that app's window captured directly, even across Spaces — so you don't need a display screenshot at all to read an app.
 - You can also `take_screenshot(window_id=…)` to re-capture a specific window without re-focusing.
 - Coordinates from a window image map to that window, so you can click within it after a focus_window/window screenshot.
 - CLICKING — prefer the reliable tools in this order, falling back only when each doesn't fit:
