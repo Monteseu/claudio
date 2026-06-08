@@ -42,6 +42,9 @@ namespace Claudio.Gemini
         public int reactiveMinSeconds = 15;
         public int reactiveMaxSeconds = 30;
 
+        // Gravity: when dropped, the pet falls to the nearest window/panel edge below it (or the screen bottom).
+        public bool gravity = false;
+
         // Raw MCP server definitions (Claude-Desktop-style). Kept as a JSON object so we can
         // round-trip it untouched; parsed by McpManager. Example:
         //   "mcpServers": { "slack": { "command": "/abs/npx", "args": [...], "env": {...} } }
@@ -91,6 +94,7 @@ namespace Claudio.Gemini
                 cfg.reactiveMode = n["reactiveMode"].AsBool(cfg.reactiveMode);
                 cfg.reactiveMinSeconds = n["reactiveMinSeconds"].AsInt(cfg.reactiveMinSeconds);
                 cfg.reactiveMaxSeconds = n["reactiveMaxSeconds"].AsInt(cfg.reactiveMaxSeconds);
+                cfg.gravity = n["gravity"].AsBool(cfg.gravity);
                 cfg.mcpServers = n["mcpServers"] as JObject;
             }
             else
@@ -131,7 +135,8 @@ namespace Claudio.Gemini
                     .Set("slackDmPollSeconds", slackDmPollSeconds)
                     .Set("reactiveMode", reactiveMode)
                     .Set("reactiveMinSeconds", reactiveMinSeconds)
-                    .Set("reactiveMaxSeconds", reactiveMaxSeconds);
+                    .Set("reactiveMaxSeconds", reactiveMaxSeconds)
+                    .Set("gravity", gravity);
                 if (mcpServers != null) o.Set("mcpServers", mcpServers); // round-trip untouched
                 File.WriteAllText(ConfigPath, o.ToJson(true));
             }

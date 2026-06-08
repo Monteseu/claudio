@@ -22,7 +22,7 @@ namespace Claudio.UI
         private bool _active;
         private bool _secret;
         private string _placeholder = DefaultPlaceholder;
-        private const string DefaultPlaceholder = "Ask me to do something…";
+        private const string DefaultPlaceholder = "...what?";
 
         public bool IsActive => _active;
         private const int BaseFontSize = 20;

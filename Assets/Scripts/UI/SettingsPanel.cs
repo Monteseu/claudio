@@ -13,6 +13,7 @@ namespace Claudio.UI
         // Integrations (written into mcpServers by AgentManager). Blank = keep current.
         public string slackToken, notionToken, gcalCreds;
         public string reactiveInterval; // "min-max" seconds for reactive mode (e.g. "15-30")
+        public bool gravity;            // pet falls to a surface when dropped
     }
 
     /// <summary>
@@ -21,14 +22,14 @@ namespace Claudio.UI
     /// plus Save / Cancel. Editing uses the new Input System (onTextInput + key checks) and
     /// manual click hit-testing. Save raises <see cref="OnSave"/> with (apiKey, systemPrompt).
     /// </summary>
-    public class SettingsPanel : MonoBehaviour
+    public class SettingsPanel : MonoBehaviour, ISettingsPanel
     {
         public RectTransform Root { get; private set; }
         public bool IsOpen { get; private set; }
-        public Action<SettingsData> OnSave;
-        public Action<float, float> OnPreview;                // live (textScale, petScale)
-        public Action OnPickFile;                             // request an async file pick (result via SetPickedFile)
-        public Action<string> OnAuthorizeGcal;                // run Google Calendar OAuth with the given creds path
+        public Action<SettingsData> OnSave { get; set; }
+        public Action<float, float> OnPreview { get; set; }   // live (textScale, petScale)
+        public Action OnPickFile { get; set; }                // request an async file pick (result via SetPickedFile)
+        public Action<string> OnAuthorizeGcal { get; set; }   // run Google Calendar OAuth with the given creds path
 
         private const float W = 560f, H = 888f;
         private static readonly Color Backdrop = new Color(0f, 0f, 0f, 0.5f);
@@ -135,6 +136,7 @@ namespace Claudio.UI
 
         public void Open(SettingsData d)
         {
+            if (Root != null) Root.position = new Vector3(Screen.width * 0.5f, Screen.height * 0.5f, 0f); // self-center
             _api.value = d.apiKey ?? "";
             _prompt.value = string.IsNullOrWhiteSpace(d.systemPrompt) ? Claudio.Agent.AgentPrompt.DefaultPersona : d.systemPrompt;
             _voice.value = d.ttsVoice ?? "";
