@@ -10,6 +10,8 @@ namespace Claudio.UI
     {
         public string apiKey, systemPrompt, ttsVoice;
         public float textScale = 1f, petScale = 1f;
+        // AI provider: "gemini" (cloud) or "ollama" (local). Null = panel didn't set it (keep current).
+        public string provider, ollamaEndpoint, ollamaModel;
         // Integrations (written into mcpServers by AgentManager). Blank = keep current.
         public string slackToken, notionToken, gcalCreds;
         public string reactiveInterval; // "min-max" seconds for reactive mode (e.g. "15-30")
@@ -30,6 +32,7 @@ namespace Claudio.UI
         public Action<float, float> OnPreview { get; set; }   // live (textScale, petScale)
         public Action OnPickFile { get; set; }                // request an async file pick (result via SetPickedFile)
         public Action<string> OnAuthorizeGcal { get; set; }   // run Google Calendar OAuth with the given creds path
+        public Action<string> OnRefreshOllamaModels { get; set; } // unused: this legacy panel has no Ollama model picker
 
         private const float W = 560f, H = 888f;
         private static readonly Color Backdrop = new Color(0f, 0f, 0f, 0.5f);
@@ -357,6 +360,10 @@ namespace Claudio.UI
             _gcal.caret = _gcal.value.Length;
             if (IsOpen) Render(_gcal);
         }
+
+        // The legacy uGUI panel doesn't render an Ollama model dropdown; provider/model are edited
+        // via the UITK panel, the right-click menu toggle, or agentconfig.json. No-op here.
+        public void SetOllamaModels(string[] models, string error) { }
 
         private void DoSave()
         {

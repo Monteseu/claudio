@@ -22,7 +22,7 @@ public sealed class AgentBrainController : System.IDisposable
 
     private readonly MemoryStore _memory;
     private readonly LongTermMemory _longTerm;
-    private readonly GeminiClient _client;
+    private IChatProvider _client;
     private AgentLoop _loop;
     private ClaudeCodeClient _cc;
     private CancellationTokenSource _cts;
@@ -58,11 +58,9 @@ public sealed class AgentBrainController : System.IDisposable
         Tools.Thumbnail = AgentImageProcessor.ScreenThumbnail;
         Tools.LongTerm = _longTerm;
 
-        _client = new GeminiClient(_config);
-        Tools.GroundPoint = (png, mime, w, h, desc) => _client.GroundAsync(png, mime, w, h, desc);
         Tools.CropUpscale = AgentImageProcessor.CropUpscale;
 
-        RebuildGeminiLoop();
+        RebuildGeminiLoop(); // builds the active provider client, grounding hook, and loop
         _cc = new ClaudeCodeClient(ResolveClaudePath());
     }
 
@@ -72,20 +70,31 @@ public sealed class AgentBrainController : System.IDisposable
     public bool ClaudeIsRunning => _cc != null && _cc.IsRunning;
     public string ClaudeWorkspace => _cc?.Workspace;
 
+    // Rebuild the active agent brain. Picks the provider from config (Gemini cloud or local Ollama),
+    // re-points the visual-grounding hook at it, and recreates the loop with the current persona.
+    // Called at startup and whenever settings change (so a provider switch takes effect immediately).
     public void RebuildGeminiLoop()
     {
+        _client = _config.ProviderIsOllama
+            ? (IChatProvider)new Claudio.Ollama.OllamaClient(_config)
+            : new GeminiClient(_config);
+        Tools.GroundPoint = (png, mime, w, h, desc) => _client.GroundAsync(png, mime, w, h, desc);
+
         string prompt = AgentPrompt.Compose(_config.systemPrompt);
         _loop = new AgentLoop(_client, Tools, _memory, _config, prompt, _longTerm);
     }
+
+    public bool ProviderConfigured => _client != null && _client.IsConfigured;
+    public string ProviderNotConfiguredError => _client?.NotConfiguredError ?? "No AI provider configured.";
 
     public void CancelGemini() => _cts?.Cancel();
 
     public bool RunGemini(string text, bool useAttachments, IAgentObserver observer)
     {
         if (_loop.IsRunning) return false;
-        if (!_config.HasApiKey)
+        if (!_client.IsConfigured)
         {
-            _ui.Thought.ShowError($"No Gemini API key. See {GeminiConfig.ConfigPath}");
+            _ui.Thought.ShowError(_client.NotConfiguredError);
             return false;
         }
 

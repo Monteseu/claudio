@@ -31,7 +31,7 @@ namespace Claudio.Agent
     /// </summary>
     public class AgentLoop
     {
-        private readonly GeminiClient _client;
+        private readonly IChatProvider _client;
         private readonly ToolRegistry _tools;
         private readonly MemoryStore _memory;
         private readonly GeminiConfig _cfg;
@@ -40,7 +40,7 @@ namespace Claudio.Agent
 
         public bool IsRunning { get; private set; }
 
-        public AgentLoop(GeminiClient client, ToolRegistry tools, MemoryStore memory, GeminiConfig cfg, string systemPrompt, LongTermMemory longTerm = null)
+        public AgentLoop(IChatProvider client, ToolRegistry tools, MemoryStore memory, GeminiConfig cfg, string systemPrompt, LongTermMemory longTerm = null)
         {
             _client = client; _tools = tools; _memory = memory; _cfg = cfg; _systemPrompt = systemPrompt; _longTerm = longTerm;
         }

@@ -11,8 +11,9 @@ It lives on your desktop as a little penguin. Click it, type a request, and it c
 ## What it can do
 
 - **See & control the desktop** — screenshots of every active display, visual "click what I describe" grounding, accessibility-tree clicking/typing, window focus/move/resize, scroll, keystrokes, app launch.
-- **Two brains, switchable from the menu:**
+- **Brains, switchable from the menu:**
   - **Gemini agent** — screen-aware ReAct loop that uses tools to carry out GUI tasks.
+  - **Ollama (local)** — the same ReAct loop, run entirely on your machine against a local [Ollama](https://ollama.com) model (no cloud, no API key). Use a tool- **and** vision-capable model (e.g. `qwen2.5vl`) since every turn carries screenshots. Toggle via right-click → **AI: Gemini / Ollama** or in Settings.
   - **Claude Code** — drives the `claude` CLI headlessly in a chosen workspace and streams its output into the bubble (uses your Claude subscription, not API billing).
 - **Integrations over MCP** — Slack, Notion, and Google Calendar via stdio MCP servers, configurable in Settings.
 - **Automation:**
@@ -67,6 +68,8 @@ Config lives at:
 |---|---|
 | `apiKey` | Gemini API key (or set `GEMINI_API_KEY`) |
 | `model` | `gemini-3.5-flash` |
+| `provider` | Which agent brain backs the loop: `gemini` (cloud) or `ollama` (local) |
+| `ollamaEndpoint` / `ollamaModel` | Local Ollama base URL (default `http://localhost:11434`) and model (default `qwen2.5vl`; needs tool + vision support) |
 | `systemPrompt` | Editable persona |
 | `textScale` / `petScale` | UI + pet size |
 | `ttsVoice` / `ttsRate` | macOS `say` voice |
@@ -92,7 +95,8 @@ You ──click/type──▶ Pet (Unity) ──▶ AgentManager (integrator)
 ```
 
 - **`AgentManager.cs`** — the top-level MonoBehaviour on the pet root. Bootstraps everything, builds the runtime UI, wires gestures, drives animations/bubbles/gravity, and routes prompts to the active brain. (It's a large integrator — the natural first target for future refactors.)
-- **Gemini agent** — `GeminiClient` (REST, function calling, multimodal, visual grounding), `AgentLoop` (ReAct loop + reliability guards), `ToolRegistry` (~25 tools incl. `take_screenshot`, `click_target`, AX tools, `keep_watching`, etc.).
+- **Gemini agent** — `GeminiClient` (REST, function calling, multimodal, visual grounding), `AgentLoop` (ReAct loop + reliability guards), `ToolRegistry` (~25 tools incl. `take_screenshot`, `click_target`, AX tools, `keep_watching`, etc.). The model client sits behind the `IChatProvider` seam, so `AgentLoop` is provider-agnostic.
+- **Ollama agent** — `OllamaClient` implements the same `IChatProvider` (Ollama `/api/chat`, tools + inline images), letting the identical loop/tools run against a local model. Selected by `provider` in config.
 - **Desktop control** — `IDesktopController` interface; `MacDesktopController` calls `NativeBindings` (P/Invoke) into **`ClaudioNative.bundle`** for screenshots, synthetic input, window/AX ops, transparent-window drag, file-drop, and dialogs.
 - **MCP** — generic stdio JSON-RPC client (`McpClient`), schema bridge (`GeminiSchema`), and `McpManager` (connects servers from config, registers their tools, allow-list + truncation).
 - **Claude Code** — `ClaudeCodeClient` spawns `claude -p --output-format stream-json …` and streams events to the bubble; `ClaudeSessions` lists past sessions per workspace.

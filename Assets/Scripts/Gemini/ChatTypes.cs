@@ -67,6 +67,31 @@ namespace Claudio.Gemini
         public string Error;
 
         public bool Valid => Found && NormX >= 0 && NormY >= 0 && NormX <= 1000 && NormY <= 1000;
+
+        /// <summary>
+        /// Parse a grounding model's JSON reply ({found,x,y,label}). Shared by every provider so the
+        /// grounding contract stays identical. Defensive against ```json fences the model may add.
+        /// </summary>
+        public static GroundResult Parse(string text)
+        {
+            string s = (text ?? "").Trim();
+            if (s.StartsWith("```"))
+            {
+                int nl = s.IndexOf('\n');
+                if (nl >= 0) s = s.Substring(nl + 1);
+                if (s.EndsWith("```")) s = s.Substring(0, s.Length - 3);
+                s = s.Trim();
+            }
+            if (!Claudio.Json.JNode.TryParse(s, out var o))
+                return new GroundResult { Found = false, Error = "unparseable grounding response: " + (s.Length <= 200 ? s : s.Substring(0, 200) + "...") };
+            return new GroundResult
+            {
+                Found = o["found"].AsBool(true),
+                NormX = o["x"].AsDouble(-1),
+                NormY = o["y"].AsDouble(-1),
+                Label = o["label"].AsString(""),
+            };
+        }
     }
 
     public class GeminiResponse

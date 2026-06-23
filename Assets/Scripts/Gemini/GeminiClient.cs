@@ -14,11 +14,15 @@ namespace Claudio.Gemini
     /// multimodal (inline image) support. Async via UnityWebRequest; must be called
     /// from the Unity main thread.
     /// </summary>
-    public class GeminiClient
+    public class GeminiClient : IChatProvider
     {
         private readonly GeminiConfig _cfg;
 
         public GeminiClient(GeminiConfig cfg) { _cfg = cfg; }
+
+        public bool IsConfigured => _cfg.HasApiKey;
+        public string NotConfiguredError =>
+            $"No Gemini API key. Set it in {GeminiConfig.ConfigPath} or the GEMINI_API_KEY environment variable.";
 
         public async Task<GeminiResponse> GenerateAsync(
             string systemInstruction,
@@ -78,27 +82,7 @@ namespace Claudio.Gemini
             return ParseGround(sb.ToString());
         }
 
-        private static GroundResult ParseGround(string text)
-        {
-            string s = (text ?? "").Trim();
-            // Defensive: strip ```json fences if the model wrapped the object despite JSON mime.
-            if (s.StartsWith("```"))
-            {
-                int nl = s.IndexOf('\n');
-                if (nl >= 0) s = s.Substring(nl + 1);
-                if (s.EndsWith("```")) s = s.Substring(0, s.Length - 3);
-                s = s.Trim();
-            }
-            if (!JNode.TryParse(s, out var o))
-                return new GroundResult { Found = false, Error = "unparseable grounding response: " + Truncate(text, 200) };
-            return new GroundResult
-            {
-                Found = o["found"].AsBool(true),
-                NormX = o["x"].AsDouble(-1),
-                NormY = o["y"].AsDouble(-1),
-                Label = o["label"].AsString(""),
-            };
-        }
+        private static GroundResult ParseGround(string text) => GroundResult.Parse(text);
 
         // Shared POST + retry/backoff path used by both generate and ground requests.
         private async Task<GeminiResponse> PostAsync(byte[] raw, string logTag)
