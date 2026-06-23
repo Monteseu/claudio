@@ -46,6 +46,8 @@ public sealed class AgentSettingsController
             provider = _config.provider,
             ollamaEndpoint = _config.ollamaEndpoint,
             ollamaModel = _config.ollamaModel,
+            ttsEnabled = _config.ttsEnabled,
+            ttsVolume = _config.ttsVolume,
             systemPrompt = _config.systemPrompt,
             ttsVoice = _config.ttsVoice,
             textScale = _config.textScale,
@@ -65,6 +67,8 @@ public sealed class AgentSettingsController
         if (!string.IsNullOrWhiteSpace(d.provider)) _config.provider = d.provider.Trim();
         if (d.ollamaEndpoint != null && d.ollamaEndpoint.Trim().Length > 0) _config.ollamaEndpoint = d.ollamaEndpoint.Trim();
         if (d.ollamaModel != null && d.ollamaModel.Trim().Length > 0) _config.ollamaModel = d.ollamaModel.Trim();
+        if (d.ttsEnabled.HasValue) _config.ttsEnabled = d.ttsEnabled.Value;
+        if (d.ttsVolume.HasValue) _config.ttsVolume = Mathf.Clamp01(d.ttsVolume.Value);
         _config.systemPrompt = d.systemPrompt;
         _config.ttsVoice = d.ttsVoice;
         _config.textScale = d.textScale;
@@ -80,7 +84,7 @@ public sealed class AgentSettingsController
         _setMaxImageEdge?.Invoke(_config.screenshotMaxEdge);
         _applyTextScale?.Invoke(d.textScale);
         _applyPetScale?.Invoke(d.petScale);
-        _desktop.SetVoiceSettings(_config.ttsVoice, _config.ttsRate);
+        _desktop.SetVoiceSettings(_config.ttsVoice, _config.ttsRate, _config.ttsEnabled, _config.ttsVolume);
 
         ClaudioLog.Log("ui", "settings saved");
         _thought.Notify("<color=#9ad>Settings saved. Integration changes apply on next launch.</color>");

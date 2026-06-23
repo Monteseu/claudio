@@ -46,7 +46,7 @@ namespace Claudio.Native
         public void TypeText(string text) { }
         public void PressKeys(string combo) { }
         public void Speak(string text) { }
-        public void SetVoiceSettings(string voice, int rate) { }
+        public void SetVoiceSettings(string voice, int rate, bool enabled, float volume) { }
         public string ReadClipboard() => "";
         public void WriteClipboard(string text) { }
         public void OpenPath(string path) { }

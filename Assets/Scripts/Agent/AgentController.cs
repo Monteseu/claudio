@@ -121,7 +121,7 @@ public sealed class AgentController : IAgentObserver, System.IDisposable
         InitializeUi();
         ApplyTextScale(_config.textScale);
         ApplyPetScale(_config.petScale);
-        _desktop.SetVoiceSettings(_config.ttsVoice, _config.ttsRate);
+        _desktop.SetVoiceSettings(_config.ttsVoice, _config.ttsRate, _config.ttsEnabled, _config.ttsVolume);
 
         // Drag the pet without needing to click-to-focus first.
         _desktop.EnableDragWhenUnfocused();

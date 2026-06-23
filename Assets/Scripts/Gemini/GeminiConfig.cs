@@ -36,6 +36,8 @@ namespace Claudio.Gemini
         public float petScale = 1.0f;          // pet size multiplier
         public string ttsVoice = "";           // macOS `say` voice name; empty = system default
         public int ttsRate = 0;                // speaking rate (words/min); 0 = default
+        public bool ttsEnabled = true;         // speak responses aloud; false = silent (text only)
+        public float ttsVolume = 1.0f;         // voice volume 0..1 (applied via `say` [[volm]]) when enabled
 
         // Claude Code "brain" mode (drive the `claude` CLI from the pet).
         public bool useClaudeCode = false;     // route prompts to Claude Code instead of the Gemini agent
@@ -99,6 +101,8 @@ namespace Claudio.Gemini
                 cfg.petScale = UnityEngine.Mathf.Clamp((float)n["petScale"].AsDouble(cfg.petScale), 0.3f, 3f);
                 cfg.ttsVoice = n["ttsVoice"].AsString(cfg.ttsVoice);
                 cfg.ttsRate = n["ttsRate"].AsInt(cfg.ttsRate);
+                cfg.ttsEnabled = n["ttsEnabled"].AsBool(cfg.ttsEnabled);
+                cfg.ttsVolume = UnityEngine.Mathf.Clamp01((float)n["ttsVolume"].AsDouble(cfg.ttsVolume));
                 cfg.useClaudeCode = n["useClaudeCode"].AsBool(cfg.useClaudeCode);
                 cfg.claudeWorkspace = n["claudeWorkspace"].AsString(cfg.claudeWorkspace);
                 cfg.claudePath = n["claudePath"].AsString(cfg.claudePath);
@@ -144,6 +148,8 @@ namespace Claudio.Gemini
                     .Set("petScale", petScale)
                     .Set("ttsVoice", ttsVoice)
                     .Set("ttsRate", ttsRate)
+                    .Set("ttsEnabled", ttsEnabled)
+                    .Set("ttsVolume", ttsVolume)
                     .Set("useClaudeCode", useClaudeCode)
                     .Set("claudeWorkspace", claudeWorkspace)
                     .Set("claudePath", claudePath)

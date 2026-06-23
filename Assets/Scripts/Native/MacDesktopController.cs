@@ -299,12 +299,20 @@ namespace Claudio.Native
 
         private string _ttsVoice = "";
         private int _ttsRate = 0;
-        public void SetVoiceSettings(string voice, int rate) { _ttsVoice = voice ?? ""; _ttsRate = rate; }
+        private bool _ttsEnabled = true;
+        private float _ttsVolume = 1f;
+        public void SetVoiceSettings(string voice, int rate, bool enabled, float volume)
+        {
+            _ttsVoice = voice ?? ""; _ttsRate = rate;
+            _ttsEnabled = enabled;
+            _ttsVolume = volume < 0f ? 0f : (volume > 1f ? 1f : volume);
+        }
 
         // Speak via the macOS `say` command (optional -v voice / -r rate). Runs detached.
+        // Volume is set with `say`'s inline [[volm X]] command (0..1). Silent when disabled.
         public void Speak(string text) => SafeVoid(() =>
         {
-            if (string.IsNullOrWhiteSpace(text)) return;
+            if (!_ttsEnabled || string.IsNullOrWhiteSpace(text)) return;
             var psi = new System.Diagnostics.ProcessStartInfo("/usr/bin/say")
             {
                 UseShellExecute = false,
@@ -312,7 +320,9 @@ namespace Claudio.Native
             };
             if (!string.IsNullOrWhiteSpace(_ttsVoice)) { psi.ArgumentList.Add("-v"); psi.ArgumentList.Add(_ttsVoice); }
             if (_ttsRate > 0) { psi.ArgumentList.Add("-r"); psi.ArgumentList.Add(_ttsRate.ToString()); }
-            psi.ArgumentList.Add(text);
+            // [[volm 0.0..1.0]] scales output volume; bracket commands are stripped from the spoken text.
+            string vol = _ttsVolume.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+            psi.ArgumentList.Add($"[[volm {vol}]]" + text);
             System.Diagnostics.Process.Start(psi);
         });
 
