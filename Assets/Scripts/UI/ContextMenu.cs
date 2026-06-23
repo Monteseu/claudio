@@ -34,6 +34,7 @@ namespace Claudio.UI
         private GameObject _panel;
         private Font _font;
         private float _width = Width;
+        private int _openedFrame = -1;
 
         public void Build(Transform canvas, Font font, List<(string label, Action action)> items)
         {
@@ -92,6 +93,7 @@ namespace Claudio.UI
             Root.position = new Vector3(screenPos.x, screenPos.y, 0f);
             Root.gameObject.SetActive(true);
             IsOpen = true;
+            _openedFrame = Time.frameCount;
             LastInteractionTime = Time.unscaledTime;
         }
 
@@ -116,6 +118,8 @@ namespace Claudio.UI
             // Hover highlight.
             foreach (var r in _rows)
                 if (r.bg) r.bg.color = Contains(r.rect, p) ? RowHover : RowIdle;
+
+            if (Time.frameCount == _openedFrame) return;
 
             if (mouse.leftButton.wasPressedThisFrame || mouse.rightButton.wasPressedThisFrame)
             {
