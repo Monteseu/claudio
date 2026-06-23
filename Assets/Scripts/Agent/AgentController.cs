@@ -174,6 +174,7 @@ public sealed class AgentController : IAgentObserver, System.IDisposable
         _settings.OnPreview = (ts, ps) => { ApplyTextScale(ts); ApplyPetScale(ps); };
         _settings.OnPickFile = _settingsController.PickGcalCredsAsync;
         _settings.OnAuthorizeGcal = _settingsController.AuthorizeGcal;
+        _settings.OnRefreshOllamaModels = _settingsController.RefreshOllamaModels;
         _menu.Rebuild(MainMenuItems());
     }
 
@@ -191,6 +192,7 @@ public sealed class AgentController : IAgentObserver, System.IDisposable
             (_config.announceSlackDms ? "✓ Announce Slack DMs" : "Announce Slack DMs", ToggleSlackDms),
             (_config.reactiveMode ? "✓ Reactive mode" : "Reactive mode", ToggleReactive),
             ("Attach Files…", AttachFilesViaPicker),
+            ($"AI: {(_config.ProviderIsOllama ? "Ollama (local)" : "Gemini")}", ToggleProvider),
             (brain, ToggleClaudeBrain),
             (ws, SetClaudeWorkspace),
             ("Claude Sessions…", ShowClaudeSessions),
@@ -264,8 +266,8 @@ public sealed class AgentController : IAgentObserver, System.IDisposable
         if (!ax) _desktop.RequestAccessibilityPermission();
         if (!screen || !ax)
             _thought.ShowError("Grant Screen Recording + Accessibility to Claudio in System Settings, then relaunch.");
-        if (!_config.HasApiKey)
-            _thought.ShowError($"Add your Gemini API key at:\n{GeminiConfig.ConfigPath}");
+        if (!_brain.ProviderConfigured)
+            _thought.ShowError(_brain.ProviderNotConfiguredError);
     }
 
     // --- Gestures ---
@@ -550,7 +552,7 @@ public sealed class AgentController : IAgentObserver, System.IDisposable
 
         // Skip the (costly) LLM call when the screen hasn't meaningfully changed since last glance.
         if (!ScreenChangedForReactive()) { ClaudioLog.Log("reactive", "screen unchanged, skipping"); return; }
-        if (!_config.HasApiKey) return;
+        if (!_brain.ProviderConfigured) return;
 
         _view?.OneShotBody("Spin"); // visual cue: the pet glances
         _reactiveRunning = true;
@@ -778,6 +780,18 @@ public sealed class AgentController : IAgentObserver, System.IDisposable
         _recipes.Add(r);
         RecipeStore.Save(RecipesPath, _recipes);
         _thought.Notify($"<color=#9ad>Saved recipe “{r.name}”. Open Recipes… → {r.name} → Edit to schedule it.</color>");
+    }
+
+    // Switch the screen-control brain between Gemini (cloud) and Ollama (local). Rebuilds the
+    // active provider client + loop so the change takes effect on the next prompt.
+    private void ToggleProvider()
+    {
+        _config.provider = _config.ProviderIsOllama ? "gemini" : "ollama";
+        _config.Save();
+        _brain.RebuildGeminiLoop();
+        _thought.Notify(_config.ProviderIsOllama
+            ? $"<color=#9ad>AI provider: Ollama (local) — model “{_config.ollamaModel}” @ {_config.ollamaEndpoint}.</color>"
+            : "<color=#9ad>AI provider: Gemini (cloud).</color>");
     }
 
     private void ToggleClaudeBrain()

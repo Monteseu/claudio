@@ -43,6 +43,9 @@ public sealed class AgentSettingsController
         _settings.Open(new SettingsData
         {
             apiKey = _config.apiKey,
+            provider = _config.provider,
+            ollamaEndpoint = _config.ollamaEndpoint,
+            ollamaModel = _config.ollamaModel,
             systemPrompt = _config.systemPrompt,
             ttsVoice = _config.ttsVoice,
             textScale = _config.textScale,
@@ -58,6 +61,10 @@ public sealed class AgentSettingsController
     public void Save(SettingsData d)
     {
         _config.apiKey = d.apiKey;
+        // Provider fields are null when the panel doesn't expose them (legacy uGUI) — keep current then.
+        if (!string.IsNullOrWhiteSpace(d.provider)) _config.provider = d.provider.Trim();
+        if (d.ollamaEndpoint != null && d.ollamaEndpoint.Trim().Length > 0) _config.ollamaEndpoint = d.ollamaEndpoint.Trim();
+        if (d.ollamaModel != null && d.ollamaModel.Trim().Length > 0) _config.ollamaModel = d.ollamaModel.Trim();
         _config.systemPrompt = d.systemPrompt;
         _config.ttsVoice = d.ttsVoice;
         _config.textScale = d.textScale;
@@ -77,6 +84,16 @@ public sealed class AgentSettingsController
 
         ClaudioLog.Log("ui", "settings saved");
         _thought.Notify("<color=#9ad>Settings saved. Integration changes apply on next launch.</color>");
+    }
+
+    // Fetch the models installed on the given Ollama endpoint and hand them to the panel's dropdown.
+    // Uses the endpoint currently typed in the panel (may differ from saved config until Save).
+    public async void RefreshOllamaModels(string endpoint)
+    {
+        string ep = string.IsNullOrWhiteSpace(endpoint) ? _config.ollamaEndpoint : endpoint.Trim();
+        var (ok, models, err) = await Claudio.Ollama.OllamaClient.ListModelsAsync(ep);
+        if (ok) _settings.SetOllamaModels(models.ToArray(), null);
+        else { ClaudioLog.Log("ollama", "model list failed: " + err); _settings.SetOllamaModels(new string[0], err); }
     }
 
     public async void PickGcalCredsAsync()

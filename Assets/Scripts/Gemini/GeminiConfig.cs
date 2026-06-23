@@ -18,6 +18,15 @@ namespace Claudio.Gemini
         public string apiKey = "";
         public string model = "gemini-3.5-flash";
         public string endpoint = "https://generativelanguage.googleapis.com/v1beta";
+
+        // Which agent "brain" backs the Gemini-style loop: "gemini" (cloud) or "ollama" (local).
+        // The Claude Code brain (useClaudeCode) is independent and takes priority when enabled.
+        public string provider = "gemini";
+        // Local Ollama (https://ollama.com). The model must support tool calling, and for the
+        // screen-control loop it should also be vision-capable (e.g. qwen2.5vl) since every turn
+        // carries screenshots.
+        public string ollamaEndpoint = "http://localhost:11434";
+        public string ollamaModel = "qwen2.5vl";
         public string systemPrompt = ""; // editable persona; empty = use built-in default
         public float temperature = 0.4f; // lower = steadier tool use, fewer degenerate completions
         public int maxToolIterations = 50;
@@ -51,6 +60,7 @@ namespace Claudio.Gemini
         [System.NonSerialized] public Claudio.Json.JObject mcpServers;
 
         public bool HasApiKey => !string.IsNullOrWhiteSpace(apiKey);
+        public bool ProviderIsOllama => string.Equals(provider, "ollama", StringComparison.OrdinalIgnoreCase);
 
         public static string ConfigPath =>
             Path.Combine(Application.persistentDataPath, "claudio", "agentconfig.json");
@@ -77,6 +87,9 @@ namespace Claudio.Gemini
                 cfg.apiKey = n["apiKey"].AsString(cfg.apiKey);
                 cfg.model = n["model"].AsString(cfg.model);
                 cfg.endpoint = n["endpoint"].AsString(cfg.endpoint);
+                cfg.provider = n["provider"].AsString(cfg.provider);
+                cfg.ollamaEndpoint = n["ollamaEndpoint"].AsString(cfg.ollamaEndpoint);
+                cfg.ollamaModel = n["ollamaModel"].AsString(cfg.ollamaModel);
                 cfg.systemPrompt = n["systemPrompt"].AsString(cfg.systemPrompt);
                 cfg.temperature = (float)n["temperature"].AsDouble(cfg.temperature);
                 cfg.maxToolIterations = n["maxToolIterations"].AsInt(cfg.maxToolIterations);
@@ -119,6 +132,9 @@ namespace Claudio.Gemini
                     .Set("apiKey", apiKey)
                     .Set("model", model)
                     .Set("endpoint", endpoint)
+                    .Set("provider", provider)
+                    .Set("ollamaEndpoint", ollamaEndpoint)
+                    .Set("ollamaModel", ollamaModel)
                     .Set("systemPrompt", systemPrompt)
                     .Set("temperature", temperature)
                     .Set("maxToolIterations", maxToolIterations)

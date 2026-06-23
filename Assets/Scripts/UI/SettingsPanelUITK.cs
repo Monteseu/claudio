@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -17,6 +18,7 @@ namespace Claudio.UI
         public Action<float, float> OnPreview { get; set; }
         public Action OnPickFile { get; set; }
         public Action<string> OnAuthorizeGcal { get; set; }
+        public Action<string> OnRefreshOllamaModels { get; set; }
 
         private static readonly Color CardBg = new Color(0.12f, 0.13f, 0.17f, 1f);
         private static readonly Color HeaderBg = new Color(0.16f, 0.17f, 0.23f, 1f);
@@ -32,6 +34,10 @@ namespace Claudio.UI
         private UIDocument _doc;
         private VisualElement _rootDisplay; // toggled to show/hide everything
         private TextField _api, _prompt, _voice, _slack, _notion, _gcal, _reactive;
+        private TextField _ollamaEndpoint;
+        private DropdownField _ollamaModel;
+        private Label _ollamaNote;
+        private Toggle _useOllama;
         private Slider _textScale, _petScale;
         private Label _textVal, _petVal;
         private Toggle _gravity;
@@ -131,6 +137,37 @@ namespace Claudio.UI
             StyleScroller(scroll.verticalScroller);
 
             _api = AddField(scroll, "Gemini API Key", "Paste your Gemini API key", secret: true, multiline: false);
+
+            scroll.Add(SectionHeader("AI Provider"));
+            _useOllama = new Toggle("Use local Ollama instead of Gemini");
+            _useOllama.style.color = Color.white; _useOllama.style.marginTop = 4; _useOllama.style.marginBottom = 4;
+            scroll.Add(_useOllama);
+            _ollamaEndpoint = AddField(scroll, "Ollama endpoint", "http://localhost:11434", false, false);
+
+            scroll.Add(FieldLabel("Ollama model (installed models; needs tool + vision support)"));
+            var modelRow = new VisualElement();
+            modelRow.style.flexDirection = FlexDirection.Row; modelRow.style.alignItems = Align.Center; modelRow.style.marginBottom = 4;
+            _ollamaModel = new DropdownField();
+            _ollamaModel.choices = new List<string>();
+            _ollamaModel.style.flexGrow = 1;
+            StyleDropdown(_ollamaModel);
+            var refresh = new Button(() => OnRefreshOllamaModels?.Invoke((_ollamaEndpoint.value ?? "").Trim())) { text = "↻" };
+            refresh.tooltip = "Reload installed models from the Ollama endpoint";
+            refresh.style.backgroundColor = BtnCol; refresh.style.color = Color.white; refresh.style.marginLeft = 6;
+            refresh.style.paddingTop = 6; refresh.style.paddingBottom = 6; refresh.style.paddingLeft = 12; refresh.style.paddingRight = 12;
+            Round(refresh, 6);
+            refresh.style.borderTopWidth = 0; refresh.style.borderBottomWidth = 0; refresh.style.borderLeftWidth = 0; refresh.style.borderRightWidth = 0;
+            modelRow.Add(_ollamaModel); modelRow.Add(refresh);
+            scroll.Add(modelRow);
+            _ollamaNote = new Label("");
+            _ollamaNote.style.color = new Color(0.85f, 0.6f, 0.4f, 1f); _ollamaNote.style.fontSize = 11;
+            _ollamaNote.style.marginBottom = 10; _ollamaNote.style.whiteSpace = WhiteSpace.Normal;
+            _ollamaNote.style.display = DisplayStyle.None;
+            scroll.Add(_ollamaNote);
+
+            // Pull the model list as soon as the user opts into Ollama.
+            _useOllama.RegisterValueChangedCallback(e => { if (e.newValue) OnRefreshOllamaModels?.Invoke((_ollamaEndpoint.value ?? "").Trim()); });
+
             _prompt = AddField(scroll, "System Instructions (persona)", "How should Claudio behave?", secret: false, multiline: true);
             _textScale = AddSlider(scroll, "Text size", 0.6f, 2.5f, out _textVal, isText: true);
             _petScale = AddSlider(scroll, "Pet size", 0.3f, 3.0f, out _petVal, isText: false);
@@ -248,6 +285,22 @@ namespace Claudio.UI
             input.style.whiteSpace = WhiteSpace.Normal; // wrap multiline
         }
 
+        // Match the DropdownField's input area to the dark card (default theme renders it light).
+        private static void StyleDropdown(DropdownField dd)
+        {
+            dd.style.color = Color.white;
+            var input = dd.Q(className: "unity-base-popup-field__input") ?? dd.Q(className: "unity-base-field__input");
+            if (input == null) return;
+            input.style.backgroundColor = FieldBg;
+            input.style.color = Color.white;
+            Round(input, 6);
+            SetBorder(input, FieldBorder, 1);
+            input.style.paddingLeft = 8; input.style.paddingRight = 8;
+            input.style.paddingTop = 6; input.style.paddingBottom = 6;
+            var text = dd.Q<TextElement>(className: "unity-base-popup-field__text");
+            if (text != null) text.style.color = Color.white;
+        }
+
         private static void SetBorder(VisualElement e, Color c, float w)
         {
             e.style.borderTopColor = c; e.style.borderBottomColor = c; e.style.borderLeftColor = c; e.style.borderRightColor = c;
@@ -282,6 +335,14 @@ namespace Claudio.UI
         {
             _orig = d ?? new SettingsData();
             _api.value = d.apiKey ?? "";
+            _useOllama.value = string.Equals(d.provider, "ollama", StringComparison.OrdinalIgnoreCase);
+            _ollamaEndpoint.value = d.ollamaEndpoint ?? "";
+            // Seed the dropdown with the saved model so it's selectable even before the live list arrives.
+            string savedModel = d.ollamaModel ?? "";
+            _ollamaModel.choices = string.IsNullOrEmpty(savedModel) ? new List<string>() : new List<string> { savedModel };
+            _ollamaModel.value = savedModel;
+            if (_ollamaNote != null) _ollamaNote.style.display = DisplayStyle.None;
+            OnRefreshOllamaModels?.Invoke((_ollamaEndpoint.value ?? "").Trim()); // populate from the server
             _prompt.value = string.IsNullOrWhiteSpace(d.systemPrompt) ? Claudio.Agent.AgentPrompt.DefaultPersona : d.systemPrompt;
             _voice.value = d.ttsVoice ?? "";
             _slack.value = d.slackToken ?? "";
@@ -316,11 +377,34 @@ namespace Claudio.UI
             if (!string.IsNullOrEmpty(path) && _gcal != null) _gcal.value = path;
         }
 
+        // Async result of OnRefreshOllamaModels: repopulate the dropdown, preserving the current
+        // selection (and keeping a saved-but-not-installed model selectable so Save never loses it).
+        public void SetOllamaModels(string[] models, string error)
+        {
+            if (_ollamaModel == null) return;
+            string keep = _ollamaModel.value;
+            var list = new List<string>(models ?? Array.Empty<string>());
+            if (!string.IsNullOrEmpty(keep) && !list.Contains(keep)) list.Insert(0, keep);
+            _ollamaModel.choices = list;
+            if (!string.IsNullOrEmpty(keep)) _ollamaModel.value = keep;
+            else if (list.Count > 0) _ollamaModel.value = list[0];
+
+            if (_ollamaNote == null) return;
+            if (!string.IsNullOrEmpty(error))
+            { _ollamaNote.text = error; _ollamaNote.style.display = DisplayStyle.Flex; }
+            else if (list.Count == 0)
+            { _ollamaNote.text = "No models installed. Run e.g. `ollama pull qwen2.5vl`."; _ollamaNote.style.display = DisplayStyle.Flex; }
+            else _ollamaNote.style.display = DisplayStyle.None;
+        }
+
         private void DoSave()
         {
             OnSave?.Invoke(new SettingsData
             {
                 apiKey = (_api.value ?? "").Trim(),
+                provider = _useOllama.value ? "ollama" : "gemini",
+                ollamaEndpoint = (_ollamaEndpoint.value ?? "").Trim(),
+                ollamaModel = (_ollamaModel.value ?? "").Trim(),
                 systemPrompt = (_prompt.value ?? "").Trim(),
                 ttsVoice = (_voice.value ?? "").Trim(),
                 textScale = _textScale.value,
