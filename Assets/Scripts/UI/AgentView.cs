@@ -24,7 +24,7 @@ public sealed class AgentView : MonoBehaviour
     public Action OnRightClick;
     public Func<bool> BlockTaps;
 
-    [SerializeField] private Transform interactionRoot;
+   private Transform interactionRoot;
 
     public bool AnimationReady => _anim != null;
     public bool IsDragging => _down && _moved;
