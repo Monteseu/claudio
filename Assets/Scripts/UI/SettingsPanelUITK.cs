@@ -38,9 +38,10 @@ namespace Claudio.UI
         private DropdownField _ollamaModel;
         private Label _ollamaNote;
         private Toggle _useOllama;
-        private Slider _textScale, _petScale;
-        private Label _textVal, _petVal;
-        private Toggle _gravity;
+        private Slider _textScale, _petScale, _ttsVolume;
+        private Label _textVal, _petVal, _ttsVolumeVal;
+        private Toggle _gravity, _ttsEnabled;
+        private VisualElement _ttsVolumeRow;
         private SettingsData _orig = new SettingsData();
 
         public void Build(Transform canvas, Font font)
@@ -172,6 +173,21 @@ namespace Claudio.UI
             _textScale = AddSlider(scroll, "Text size", 0.6f, 2.5f, out _textVal, isText: true);
             _petScale = AddSlider(scroll, "Pet size", 0.3f, 3.0f, out _petVal, isText: false);
             _voice = AddField(scroll, "Speaking voice (macOS ‘say’; blank = default)", "e.g. Samantha, Daniel, Mónica", false, false);
+
+            _ttsEnabled = new Toggle("Speak responses aloud");
+            _ttsEnabled.style.color = Color.white; _ttsEnabled.style.marginTop = 4; _ttsEnabled.style.marginBottom = 4;
+            scroll.Add(_ttsEnabled);
+            scroll.Add(FieldLabel("Voice volume"));
+            _ttsVolumeRow = new VisualElement();
+            _ttsVolumeRow.style.flexDirection = FlexDirection.Row; _ttsVolumeRow.style.alignItems = Align.Center; _ttsVolumeRow.style.marginBottom = 10;
+            _ttsVolume = new Slider(0f, 1f) { value = 1f };
+            _ttsVolume.style.flexGrow = 1;
+            _ttsVolumeVal = new Label("100%"); _ttsVolumeVal.style.color = Color.white; _ttsVolumeVal.style.width = 48; _ttsVolumeVal.style.unityTextAlign = TextAnchor.MiddleRight;
+            _ttsVolume.RegisterValueChangedCallback(e => _ttsVolumeVal.text = Mathf.RoundToInt(e.newValue * 100f) + "%");
+            _ttsVolumeRow.Add(_ttsVolume); _ttsVolumeRow.Add(_ttsVolumeVal);
+            scroll.Add(_ttsVolumeRow);
+            // Volume only matters while speaking is on — disable (grey out) the slider otherwise.
+            _ttsEnabled.RegisterValueChangedCallback(e => _ttsVolumeRow.SetEnabled(e.newValue));
 
             scroll.Add(SectionHeader("Integrations  (apply on next launch)"));
             _slack = AddField(scroll, "Slack token (xoxp-…)", "blank = keep current", secret: true, multiline: false);
@@ -345,6 +361,10 @@ namespace Claudio.UI
             OnRefreshOllamaModels?.Invoke((_ollamaEndpoint.value ?? "").Trim()); // populate from the server
             _prompt.value = string.IsNullOrWhiteSpace(d.systemPrompt) ? Claudio.Agent.AgentPrompt.DefaultPersona : d.systemPrompt;
             _voice.value = d.ttsVoice ?? "";
+            _ttsEnabled.value = d.ttsEnabled ?? true;
+            _ttsVolume.value = Mathf.Clamp01(d.ttsVolume ?? 1f);
+            _ttsVolumeVal.text = Mathf.RoundToInt(_ttsVolume.value * 100f) + "%";
+            _ttsVolumeRow.SetEnabled(_ttsEnabled.value);
             _slack.value = d.slackToken ?? "";
             _notion.value = d.notionToken ?? "";
             _gcal.value = d.gcalCreds ?? "";
@@ -405,6 +425,8 @@ namespace Claudio.UI
                 provider = _useOllama.value ? "ollama" : "gemini",
                 ollamaEndpoint = (_ollamaEndpoint.value ?? "").Trim(),
                 ollamaModel = (_ollamaModel.value ?? "").Trim(),
+                ttsEnabled = _ttsEnabled.value,
+                ttsVolume = _ttsVolume.value,
                 systemPrompt = (_prompt.value ?? "").Trim(),
                 ttsVoice = (_voice.value ?? "").Trim(),
                 textScale = _textScale.value,

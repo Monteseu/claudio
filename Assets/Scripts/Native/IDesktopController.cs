@@ -44,7 +44,7 @@ namespace Claudio.Native
         void TypeText(string text);
         void PressKeys(string combo);
         void Speak(string text);   // text-to-speech (the pet's voice)
-        void SetVoiceSettings(string voice, int rate); // macOS `say` voice + words/min (0 = default)
+        void SetVoiceSettings(string voice, int rate, bool enabled, float volume); // `say` voice + words/min (0=default) + on/off + volume 0..1
 
         // Clipboard + files
         string ReadClipboard();

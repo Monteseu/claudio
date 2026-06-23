@@ -73,6 +73,7 @@ Config lives at:
 | `systemPrompt` | Editable persona |
 | `textScale` / `petScale` | UI + pet size |
 | `ttsVoice` / `ttsRate` | macOS `say` voice |
+| `ttsEnabled` / `ttsVolume` | Speak responses aloud (on/off) and voice volume (0–1) |
 | `useClaudeCode` / `claudeWorkspace` | Claude Code brain + its working dir |
 | `announceSlackDms` / `slackDmPollSeconds` | Slack DM announcer |
 | `reactiveMode` / `reactiveMin/MaxSeconds` | Reactive mode |

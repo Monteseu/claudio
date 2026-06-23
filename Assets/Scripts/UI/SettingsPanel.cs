@@ -12,6 +12,9 @@ namespace Claudio.UI
         public float textScale = 1f, petScale = 1f;
         // AI provider: "gemini" (cloud) or "ollama" (local). Null = panel didn't set it (keep current).
         public string provider, ollamaEndpoint, ollamaModel;
+        // Audio responses. Nullable so a panel that doesn't expose them leaves the saved value alone.
+        public bool? ttsEnabled;
+        public float? ttsVolume;
         // Integrations (written into mcpServers by AgentManager). Blank = keep current.
         public string slackToken, notionToken, gcalCreds;
         public string reactiveInterval; // "min-max" seconds for reactive mode (e.g. "15-30")
